@@ -1,0 +1,12 @@
+node_modules
+.next
+.turbo
+.env
+.env.*
+*.log
+.DS_Store
+next-env.d.ts
+*.tsbuildinfo
+
+# Module Federation build output, served by the blog zone
+apps/blog/public/_remotes/

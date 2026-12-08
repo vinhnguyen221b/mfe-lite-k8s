@@ -1,0 +1,28 @@
+{
+  "name": "@mfe-lite/blog",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "rsbuild build && next dev --port 3001",
+    "build": "rsbuild build && next build",
+    "build:remote": "rsbuild build",
+    "start": "next start",
+    "typecheck": "next typegen && tsc --noEmit"
+  },
+  "dependencies": {
+    "@mfe-lite/routing": "workspace:*",
+    "@mfe-lite/ui": "workspace:*",
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@module-federation/rsbuild-plugin": "2.9.7",
+    "@rsbuild/core": "2.3.8",
+    "@rsbuild/plugin-react": "2.1.1",
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  }
+}

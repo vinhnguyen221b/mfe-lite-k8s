@@ -1,0 +1,133 @@
+# MFE Lite without Vercel
+
+A microfrontends demo with no hosting platform in the loop: two Next.js apps, a shell and a blog, behind one gateway,
+composed by path (vertical) and on one page (horizontal). It is a port of [MFE Lite](https://github.com/vinhnguyen221b/mfe-lite),
+which ran on Vercel Microfrontends and `remote-components`. This version drops both, so it can run in containers on
+Kubernetes, on AWS, Azure or anywhere else.
+
+**Status: P0, a local spike.** Everything below runs on one machine with Node. Containers, Kubernetes and a cloud
+come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
+
+| Piece | Package | Role |
+|---|---|---|
+| `apps/shell` | `@mfe-lite/shell` | Default zone: `/`, `/horizontal` and every path nobody claims |
+| `apps/blog` | `@mfe-lite/blog` | Child zone: `/blog`, `/docs`, the HTML fragments under `/fragments`, the federated modules under `/_remotes/blog` |
+| `packages/routing` | `@mfe-lite/routing` | `routes.json`, the one routing table; the router built from it; the dev gateway |
+| `packages/ui` | `@mfe-lite/ui` | Shared header, `ZoneLink`, badges, the likes context |
+
+## What replaced what
+
+| On Vercel | Here |
+|---|---|
+| The microfrontends routing layer, reading `microfrontends.json` | A gateway reading `packages/routing/routes.json`: `scripts/dev-gateway.ts` locally, a Kubernetes Gateway later |
+| `withMicrofrontends`, a hashed asset prefix (`/vc-ap-<hash>`) | `assetPrefix: "/_zones/blog"`, the Next.js multi-zones pattern |
+| `Link` and `PrefetchCrossZoneLinks` from `@vercel/microfrontends` | `ZoneLink`: `next/link` inside a zone, a plain `<a>` across zones |
+| The microfrontends local proxy on :3024 | The dev gateway on :3024, plain Node, no dependencies |
+| `remote-components`: the host fetches a remote's HTML and hydrates its JavaScript | Two mechanisms: an **HTML fragment** for the server-rendered card, **Module Federation 2** for the interactive one |
+| Platform variables such as `VERCEL_PROJECT_PRODUCTION_URL` | Our own settings: `BLOG_INTERNAL_URL`, `ZONE_<NAME>_URL` |
+
+## Run it
+
+```bash
+pnpm install
+pnpm dev     # shell :3000, blog :3001, dev gateway :3024
+```
+
+Open http://localhost:3024, not the app ports. Every page says which zone rendered it, in the header badge and in the
+`x-mfe-zone` response header:
+
+```bash
+curl -sI localhost:3024/      | grep x-mfe-zone   # shell
+curl -sI localhost:3024/docs  | grep x-mfe-zone   # blog
+```
+
+Production builds behind the same gateway:
+
+```bash
+pnpm build
+pnpm --dir apps/blog exec next start -p 3101
+BLOG_INTERNAL_URL=http://127.0.0.1:3101 pnpm --dir apps/shell exec next start -p 3100
+ZONE_SHELL_URL=http://127.0.0.1:3100 ZONE_BLOG_URL=http://127.0.0.1:3101 pnpm gateway
+```
+
+`pnpm test` runs the routing contract and shared-likes tests; `pnpm typecheck` and `pnpm build` cover the rest.
+
+## Vertical: one table, one gateway
+
+```json
+{
+  "defaultZone": "shell",
+  "zones": {
+    "shell": { "local": 3000 },
+    "blog": { "local": 3001, "pathPrefixes": ["/blog", "/docs", "/fragments", "/_zones/blog", "/_remotes/blog"] }
+  }
+}
+```
+
+- A prefix matches whole path segments, like `PathPrefix` in the Kubernetes Gateway API: `/blog` matches `/blog/hello`,
+  never `/blogroll`. Overlapping prefixes are rejected when the table loads.
+- The gateway decides before any app code runs. Each zone's `proxy.ts` only stamps `x-mfe-zone`.
+- The blog's framework files live under `/_zones/blog/_next/...`, so they never collide with the shell's `/_next/...`.
+- `ZoneLink` reads the same table, so a link into the other zone is a full page load and a link inside a zone stays a
+  client-side navigation.
+
+## Horizontal: one page, two deployments
+
+```mermaid
+flowchart LR
+  B[Browser] -->|GET /horizontal| G[Gateway]
+  G --> S[shell renders /horizontal]
+  S -->|"server fetch /fragments/latest-posts<br/>(BLOG_INTERNAL_URL)"| BL[blog]
+  BL -->|HTML| S
+  S -->|one HTML page| B
+  B -->|"/_remotes/blog/mf-manifest.json<br/>remoteEntry + chunk"| G
+  G --> BL
+```
+
+- **Latest posts, an HTML fragment.** The blog answers `GET /fragments/latest-posts` with plain HTML and a link to its
+  own stylesheet. The shell's server fetches it per request (1.5 s timeout) and wraps it in
+  `<template shadowrootmode="open">`: the fragment is in the first HTML, needs no JavaScript, and its CSS and the page's
+  CSS stay apart. Custom properties (colours, fonts) still reach it.
+- **Reactions, a federated module.** The blog builds a Module Federation remote with Rsbuild
+  (`apps/blog/rsbuild.config.mts`), apart from its Next.js build, into `public/_remotes/blog/`. The shell runs the
+  federation runtime in the browser, with no bundler plugin (Next.js still builds it with Turbopack), and renders
+  `blog/Reactions` inside its own React tree.
+- **Shared modules.** The remote declares `react`, `react/jsx-runtime` and `@mfe-lite/ui/likes-context` as shared with
+  `import: false`: it ships no copy and always takes the shell's. So a Like in the blog's button updates the ♥ count in
+  the shell's header at once. Build the remote with `MF_SHARE_LIKES=0` and the button is disconnected, as expected.
+- **Failure.** With the blog stopped, `/horizontal` still answers 200: the fragment slot falls back on the server and the
+  federated slot falls back in the browser, behind an error boundary.
+
+What it costs, compared with `remote-components`:
+
+- The federated component renders only in the browser; the first HTML holds a "Loading" note in its place.
+- The remote's entry, which carries its own copy of the federation runtime, is about 34 KB gzipped; the button itself is under 1 KB.
+- The federated card lives in the shell's DOM and uses the shell's copy of the shared stylesheet. Only the fragment is
+  isolated in a shadow root.
+- After a client-side navigation React inserts the fragment with `innerHTML`, which does not build a declarative shadow
+  root. `ShadowFragment` builds it in an effect.
+
+## Shared state
+
+The like count lives in a React context in `packages/ui/src/likes/context.tsx`. Each zone's layout renders a
+`LikesProvider`; on `/horizontal` the blog's federated button uses the shell's provider through the shared module.
+Between pages the count is saved in `localStorage` (both zones are one origin), so it is per browser. A count for every
+visitor would need a server store behind an API the blog owns.
+
+## Roadmap
+
+| Phase | Scope |
+|---|---|
+| **P0** (done) | Local spike: routing table, dev gateway, `ZoneLink`, asset prefix, HTML fragment, Module Federation with a shared context |
+| P1 | Docker: one image per app (`output: "standalone"`), Compose with a gateway |
+| P2 | Kubernetes on kind: one Helm chart for every app, Envoy Gateway with routes generated from `routes.json`, network policies |
+| P3 | CI/CD and GitOps: build only affected apps, push images, Argo CD deploys each app on its own; rollback by reverting a tag |
+| P4 | Static files on object storage so a deploy keeps the previous release's files; per-PR previews |
+| P5 | AWS (EKS) and Azure (AKS) with OpenTofu; only the infrastructure layer differs |
+| P6 | Observability and docs |
+
+A remote on another domain, which the Vercel version shows, is not ported yet.
+
+## License
+
+[MIT](LICENSE)

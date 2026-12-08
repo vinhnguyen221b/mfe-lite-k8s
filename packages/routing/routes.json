@@ -1,0 +1,12 @@
+{
+  "defaultZone": "shell",
+  "zones": {
+    "shell": {
+      "local": 3000
+    },
+    "blog": {
+      "local": 3001,
+      "pathPrefixes": ["/blog", "/docs", "/fragments", "/_zones/blog", "/_remotes/blog"]
+    }
+  }
+}

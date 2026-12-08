@@ -1,0 +1,22 @@
+{
+  "name": "@mfe-lite/routing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./routes.json": "./routes.json"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-gateway.ts",
+    "gateway": "node scripts/dev-gateway.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5"
+  }
+}

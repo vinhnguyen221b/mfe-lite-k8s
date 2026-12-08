@@ -1,0 +1,20 @@
+{
+  "name": "mfe-lite-k8s",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "typecheck": "turbo typecheck",
+    "test": "turbo test",
+    "gateway": "pnpm --filter @mfe-lite/routing gateway"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.10",
+    "typescript": "^5"
+  }
+}
