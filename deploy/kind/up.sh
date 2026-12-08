@@ -35,7 +35,7 @@ for app in platform blog shell routes; do
   kubectl wait application "$app" --namespace argocd --timeout=300s \
     --for=jsonpath='{.status.health.status}'=Healthy
   echo "$app: $(kubectl get application "$app" --namespace argocd \
-    -o jsonpath='{.status.sync.status}, {.status.health.status}, revision {.status.sync.revision}')"
+    -o jsonpath='{.status.sync.status}, {.status.health.status}, revision {.status.sync.revision}{.status.sync.revisions[0]}')"
 done
 
 kubectl wait --namespace mfe-gateway --for=condition=Programmed gateway/mfe-lite --timeout=120s
