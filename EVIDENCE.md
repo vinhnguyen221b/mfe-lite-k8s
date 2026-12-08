@@ -71,6 +71,10 @@ every 60 s plus up to 10 s of jitter. Times are UTC, from the runs and the clust
   locally. CI always passes full SHAs; the script now resolves any revision.
 - **Files outside the packages affect no zone,** so the first run after adding the pipeline built nothing and had to be
   started by hand.
+- **A zone's app is `Degraded` for up to a minute after each rollout.** Argo CD's check for an autoscaler fails while
+  it has no CPU figures for the new pods (`cpu: <unknown>`, P2's "did not receive metrics"). After the docs commit
+  (84ce48e, bot commit b9620b8) the blog app and the root app were `Degraded`, and `Healthy` again 45 s later; the site
+  answered throughout (`/docs/shipping` 200, `pnpm smoke` 20 of 20).
 
 ## P2: Kubernetes on kind (2026-12-08)
 
