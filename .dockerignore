@@ -1,0 +1,15 @@
+# Every image builds from the repository root. Keep the context to sources: no installs, no build output, no secrets.
+**/node_modules
+**/.next
+**/.turbo
+**/*.tsbuildinfo
+**/next-env.d.ts
+apps/blog/public/_remotes
+.git
+**/.env
+**/.env.*
+**/*.log
+**/.DS_Store
+out
+# BuildKit reads the Dockerfile on its own. Keeping it out of the context means editing one does not rebuild the app.
+**/Dockerfile

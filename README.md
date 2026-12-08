@@ -5,8 +5,8 @@ composed by path (vertical) and on one page (horizontal). It is a port of [MFE L
 which ran on Vercel Microfrontends and `remote-components`. This version drops both, so it can run in containers on
 Kubernetes, on AWS, Azure or anywhere else.
 
-**Status: P0, a local spike.** Everything below runs on one machine with Node. Containers, Kubernetes and a cloud
-come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
+**Status: P1, containers.** The site runs on one machine, with Node or as three containers under Docker Compose.
+Kubernetes and a cloud come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
 
 | Piece | Package | Role |
 |---|---|---|
@@ -14,6 +14,7 @@ come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE
 | `apps/blog` | `@mfe-lite/blog` | Child zone: `/blog`, `/docs`, the HTML fragments under `/fragments`, the federated modules under `/_remotes/blog` |
 | `packages/routing` | `@mfe-lite/routing` | `routes.json`, the one routing table; the router built from it; the dev gateway |
 | `packages/ui` | `@mfe-lite/ui` | Shared header, `ZoneLink`, badges, the likes context |
+| `compose.yaml` | | The gateway and both zones as containers |
 
 ## What replaced what
 
@@ -25,6 +26,7 @@ come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE
 | The microfrontends local proxy on :3024 | The dev gateway on :3024, plain Node, no dependencies |
 | `remote-components`: the host fetches a remote's HTML and hydrates its JavaScript | Two mechanisms: an **HTML fragment** for the server-rendered card, **Module Federation 2** for the interactive one |
 | Platform variables such as `VERCEL_PROJECT_PRODUCTION_URL` | Our own settings: `BLOG_INTERNAL_URL`, `ZONE_<NAME>_URL` |
+| Vercel builds each project and runs it for us | One image per zone, built from that zone's own `Dockerfile`, plus one for the gateway |
 
 ## Run it
 
@@ -49,6 +51,14 @@ pnpm --dir apps/blog exec next start -p 3101
 BLOG_INTERNAL_URL=http://127.0.0.1:3101 pnpm --dir apps/shell exec next start -p 3100
 ZONE_SHELL_URL=http://127.0.0.1:3100 ZONE_BLOG_URL=http://127.0.0.1:3101 pnpm gateway
 ```
+
+In containers, with Docker:
+
+```bash
+docker compose up --build --wait   # gateway on :8080, the zones behind it
+```
+
+Open http://localhost:8080. See [Containers](#containers) for what is in the images.
 
 `pnpm test` runs the routing contract and shared-likes tests; `pnpm typecheck` and `pnpm build` cover the rest.
 
@@ -114,12 +124,43 @@ The like count lives in a React context in `packages/ui/src/likes/context.tsx`. 
 Between pages the count is saved in `localStorage` (both zones are one origin), so it is per browser. A count for every
 visitor would need a server store behind an API the blog owns.
 
+## Containers
+
+Each zone has its own `Dockerfile` in its own folder (`apps/shell`, `apps/blog`), so the team that owns a zone owns
+how it is built; the gateway's is in `packages/routing`. All of them build from the repository root.
+
+| Stage | What happens |
+|---|---|
+| prune | `turbo prune --docker` keeps the zone and the workspace packages it imports, split into manifests and sources |
+| build | `pnpm install` from the manifests alone, so the layer is reused until a dependency changes; then the sources and `next build` with `NEXT_OUTPUT=standalone`. The blog's build runs Rsbuild first, so its federated module and fragment stylesheet go into the image |
+| run | The Node base (`node:24-alpine`, pinned by digest), the standalone server and its static files. npm, corepack and yarn deleted; runs as `node` |
+
+| Image | Size (compressed) | Over the base |
+|---|---|---|
+| `mfe-lite-k8s/shell` | 75 MB | 13 MB |
+| `mfe-lite-k8s/blog` | 75 MB | 13 MB |
+| `mfe-lite-k8s/gateway` | 62 MB | 28 KB, three files |
+
+- **Settings are read at run time**, so one image serves every environment: `BLOG_INTERNAL_URL` (where the shell
+  fetches the fragment, `http://blog:3001` in Compose), `ZONE_<NAME>_URL` for the gateway, `PORT`. `APP_VERSION` is
+  a build argument that `/healthz` reports.
+- **Health.** Each zone answers `GET /healthz` from its own process, without calling the other zone, so one zone's
+  outage cannot fail the other's check. Probes call it on the container's port; through the gateway `/healthz` is the
+  shell's, like any path. The gateway's own check only asks whether it accepts connections.
+- **Hardening.** Compose runs every container as a non-root user on a read-only filesystem, with no Linux capabilities
+  and `no-new-privileges`; Next.js gets in-memory space for `.next/cache` and `/tmp`. The Kubernetes security context
+  will ask for the same.
+- **Stopping.** The Next.js servers exit on `SIGTERM` at once; the gateway stops taking connections and lets requests in
+  flight finish.
+- **Scan.** Grype finds no critical vulnerabilities. The high ones are in Alpine's busybox, with no fix published yet;
+  deleting npm took out the 28 findings in its bundled dependencies.
+
 ## Roadmap
 
 | Phase | Scope |
 |---|---|
 | **P0** (done) | Local spike: routing table, dev gateway, `ZoneLink`, asset prefix, HTML fragment, Module Federation with a shared context |
-| P1 | Docker: one image per app (`output: "standalone"`), Compose with a gateway |
+| **P1** (done) | Docker: one image per zone (`output: "standalone"`) and one for the gateway, Compose with health checks and a read-only filesystem |
 | P2 | Kubernetes on kind: one Helm chart for every app, Envoy Gateway with routes generated from `routes.json`, network policies |
 | P3 | CI/CD and GitOps: build only affected apps, push images, Argo CD deploys each app on its own; rollback by reverting a tag |
 | P4 | Static files on object storage so a deploy keeps the previous release's files; per-PR previews |

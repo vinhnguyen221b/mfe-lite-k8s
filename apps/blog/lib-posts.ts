@@ -184,6 +184,11 @@ export const DOCS: Doc[] = [
           "ZONE_SHELL_URL=http://127.0.0.1:3100 ZONE_BLOG_URL=http://127.0.0.1:3101 pnpm gateway",
         ].join("\n"),
       },
+      { h: "In containers" },
+      {
+        p: "With Docker, the gateway and both zones run as containers, the gateway on port 8080. The Containers article says what is in the images.",
+      },
+      { code: "docker compose up --build --wait" },
       { h: "Tests" },
       {
         p: "`pnpm test` runs the routing contract tests in `apps/shell/__tests__/routing.test.ts` and the shared-likes tests in `apps/shell/__tests__/likes.test.ts`. `pnpm typecheck` and `pnpm build` cover the rest.",
@@ -374,16 +379,66 @@ export const DOCS: Doc[] = [
           "The microfrontends `Link` became `ZoneLink`, which reads the same table.",
           "`remote-components` became two mechanisms: an HTML fragment for the server-rendered card, and Module Federation for the interactive one.",
           "Environment variables the platform set, such as the production URL, became settings of our own, such as `BLOG_INTERNAL_URL`.",
+          "The platform's build and runtime became one container image per zone, built from that zone's own Dockerfile.",
         ],
       },
       { h: "Not built yet" },
       {
         list: [
-          "Container images for each app, then a Kubernetes deployment with one gateway in front.",
+          "A Kubernetes deployment of the images, with the cluster's gateway in front.",
           "A pipeline that builds and deploys only the apps a commit changes, and rolls back.",
           "Keeping the previous release's files available after a deploy, so a page that is already open keeps working.",
           "A remote on another domain.",
         ],
+      },
+    ],
+  },
+  {
+    slug: "containers",
+    part: "example",
+    title: "Containers",
+    summary: "One image per zone, one for the gateway, and Compose to run them the way a cluster will.",
+    blocks: [
+      {
+        p: "Each zone is built into its own image from the `Dockerfile` in its own folder, so the team that owns a zone also owns how it ships. The gateway gets an image too. Compose runs the three on one network and publishes only the gateway, as a cluster will.",
+      },
+      { code: "docker compose up --build --wait\n# then open http://localhost:8080" },
+      { h: "How a zone's image is built" },
+      {
+        list: [
+          "`turbo prune` cuts the workspace down to the zone and the packages it imports, then splits it into package manifests and sources. Installing from the manifests alone means that layer is reused until a dependency changes.",
+          "The image build sets `NEXT_OUTPUT=standalone`, and `next build` emits a self-contained server with only the files it uses, about 40 MB. Local builds leave it off.",
+          "The blog's build runs Rsbuild first, so its federated module and the fragment's stylesheet are in the image. The module the shell loads always comes from the same release as the server that serves it.",
+          "The last stage keeps the Node base, pinned by digest, the server and its static files. npm, corepack and yarn are deleted, and the process runs as the `node` user.",
+        ],
+      },
+      { h: "Settings at run time" },
+      {
+        list: [
+          "`BLOG_INTERNAL_URL` tells the shell where to fetch the blog's fragment: `http://blog:3001` inside Compose. It is read when the page renders, so the same image runs in every environment.",
+          "`ZONE_<NAME>_URL` points the gateway at each zone.",
+          "`APP_VERSION`, a build argument, is what `/healthz` reports.",
+        ],
+      },
+      { h: "Health and hardening" },
+      {
+        list: [
+          "Each zone answers `/healthz` from its own process and never calls the other zone, so one zone's outage cannot fail the other's check. Probes call it on the container's port; through the gateway, `/healthz` is the shell's like any other path.",
+          "The gateway's check only asks whether it accepts connections. A zone that is down is that zone's problem: the gateway answers 502 for its paths and keeps serving the rest.",
+          "Every container runs as a non-root user on a read-only filesystem, with no Linux capabilities. Next.js gets in-memory space for `.next/cache` and `/tmp`.",
+        ],
+      },
+      { h: "Try a failure" },
+      {
+        code: [
+          "docker compose stop blog",
+          "curl -s -o /dev/null -w '%{http_code}\\n' localhost:8080/horizontal   # 200, with fallbacks",
+          "curl -s -o /dev/null -w '%{http_code}\\n' localhost:8080/blog         # 502 from the gateway",
+          "docker compose start blog",
+        ].join("\n"),
+      },
+      {
+        p: "When the blog is back, `/horizontal` shows its fragment and button again without restarting the shell or the gateway.",
       },
     ],
   },

@@ -65,3 +65,11 @@ server.listen(port, () => {
   const zones = Object.keys(routes.zones).map((z) => `${z} -> ${upstream(z)}`);
   console.log(`dev gateway on http://localhost:${port} (${zones.join(", ")})`);
 });
+
+// Containers stop with SIGTERM, and Node running as PID 1 ignores it unless it is handled. Stop accepting
+// connections, let the requests in flight finish, and exit within Docker's default 10 s grace period.
+process.on("SIGTERM", () => {
+  server.close(() => process.exit(0));
+  server.closeIdleConnections();
+  setTimeout(() => process.exit(0), 8_000).unref();
+});

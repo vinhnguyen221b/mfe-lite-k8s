@@ -1,0 +1,74 @@
+# The whole site in containers: one gateway in front of two zones, the shape the cluster runs in the next phase.
+#   docker compose up --build --wait     then open http://localhost:8080
+# Only the gateway is published. The zones reach each other by service name, the way they will by Service in Kubernetes.
+name: mfe-lite-k8s
+
+# Every container runs as a non-root user on a read-only filesystem with no Linux capabilities, as the Kubernetes
+# security context will. The Next.js servers get small in-memory scratch space for .next/cache and /tmp.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-health: &health
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 30s
+  start_interval: 1s
+
+services:
+  gateway:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: packages/routing/Dockerfile
+    image: mfe-lite-k8s/gateway:local
+    ports:
+      - "${GATEWAY_PORT:-8080}:3024"
+    environment:
+      ZONE_SHELL_URL: http://shell:3000
+      ZONE_BLOG_URL: http://blog:3001
+    # Only checks that the gateway accepts connections: a zone being down is the zone's health, not the gateway's.
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "-e", "require('node:net').connect(3024, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+    # Start order only. Stopping a zone later leaves the gateway running, and it answers 502 for that zone's paths.
+    depends_on:
+      shell:
+        condition: service_healthy
+      blog:
+        condition: service_healthy
+
+  shell:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: apps/shell/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: mfe-lite-k8s/shell:local
+    environment:
+      # Server-side fetch of the blog's HTML fragment, inside the network, not through the gateway.
+      BLOG_INTERNAL_URL: http://blog:3001
+    tmpfs:
+      - /app/apps/shell/.next/cache:uid=1000,gid=1000
+      - /tmp
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+
+  blog:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: apps/blog/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: mfe-lite-k8s/blog:local
+    tmpfs:
+      - /app/apps/blog/.next/cache:uid=1000,gid=1000
+      - /tmp
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

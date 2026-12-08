@@ -6,6 +6,10 @@
       "dependsOn": [
         "^build"
       ],
+      "env": [
+        "NEXT_OUTPUT",
+        "MF_SHARE_LIKES"
+      ],
       "outputs": [
         ".next/**",
         "!.next/cache/**",
