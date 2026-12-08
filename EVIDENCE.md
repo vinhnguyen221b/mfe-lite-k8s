@@ -2,6 +2,76 @@
 
 Recorded checks, newest first. Each section says how it was run and what came out.
 
+## P3: CI/CD and GitOps (2026-12-08)
+
+Setup: GitHub Actions on GitHub-hosted runners (`ubuntu-24.04` for amd64, `ubuntu-24.04-arm` for arm64), every action
+pinned by commit SHA; images in GitHub's container registry under `ghcr.io/vinhnguyen221b/mfe-lite-k8s/<zone>`. Argo CD
+v3.6.4 (chart argo-cd 10.20.6) on the same kind cluster as P2, following `main` of this public repository, polling
+every 60 s plus up to 10 s of jitter. Times are UTC, from the runs and the cluster.
+
+### Pipeline
+
+| Run | Trigger | Zones | Jobs | Result |
+|---|---|---|---|---|
+| 48108058329 | push of 60c6f6d (the workflow, scripts, Argo CD apps) | `[]` | check, 31 s; the rest skipped | Nothing built: no package changed |
+| 48108261433 | by hand, `zones=shell,blog` | shell, blog | check 26 s; images 1:12 to 2:17 each; publish; deploy 7 s. 3:32 in all | Bot commit d2be69a `deploy(kind): shell, blog at 60c6f6d` |
+| 48111726206 | push of 8fa7e09 (`up.sh` only) | `[]` | check, 31 s | Ran at the same time as the next run; neither was cancelled |
+| 48111789034 | push of 0478c00 (a blog post) | blog | check 24 s; blog amd64 and arm64 60 s each, with the cache warm; publish 21 s; deploy 19 s. 2:16 in all | Bot commit 8272da5 `deploy(kind): blog at 0478c00`, changing only `deploy/envs/kind/blog.yaml` |
+
+- Each tag is an OCI index with `linux/amd64`, `linux/arm64` and an attestation for each. The blog's arm64 layers come
+  to 71 MiB compressed.
+- The registry serves the manifests without a login (HTTP 200 for an anonymous token): packages published from a
+  public repository were public, so the cluster needs no pull secret.
+- `turbo ls --affected` between 8fa7e09 and 0478c00 lists only `@mfe-lite/blog`.
+
+### Cluster
+
+- First `deploy/kind/up.sh` with Argo CD: the `platform` app, which then held the HTTPRoutes, stayed `Degraded`: both
+  routes `Accepted=True`, `ResolvedRefs=False` (`BackendNotFound`), because the Services come from the zone apps in the
+  next sync wave. The root app waited for wave 0 and `up.sh` timed out after 300 s. Fixed in d1fa174: the routes are
+  their own app, synced last.
+- Then from nothing: 234 s to `ready`. Apps `platform`, `blog`, `shell`, `routes` and `root` all `Synced` and
+  `Healthy`; every pod runs `ghcr.io/vinhnguyen221b/mfe-lite-k8s/<zone>:60c6f6d…`; `pnpm smoke`: 20 of 20.
+
+### One zone, then a rollback
+
+| Step | Pushed | Bot commit | Deployment changed | Rolled out |
+|---|---|---|---|---|
+| Blog post (0478c00), CI run 48111789034 | 16:54:40 | 16:56:54 | 16:58:52 | 16:59:00 |
+| Revert of the deploy commit (8783b2c), no CI run | 16:59:33 | | 17:01:59 | 17:02:06 |
+| Revert of the revert (e2db01a), no CI run | 17:03:38 | | 17:04:00 | about 17:04:08 |
+
+- After the blog post: the blog's `/healthz` reports 0478c00, the shell's still 60c6f6d. `/horizontal`, served by the
+  shell, lists "One zone at a time" first; `/blog/one-zone-at-a-time` answers 200; `pnpm smoke`: 20 of 20.
+- The shell did not roll. One ReplicaSet throughout (`shell-8697cb859b`, revision 1), its first two pods from 16:52:23
+  never replaced. Its Deployment's generation went from 2 to 3 at 16:59:54: the autoscaler set `replicas` to 4 under
+  the load below, which is a scale, not a rollout.
+- The blog's rollback reused its previous ReplicaSet (`blog-5d877b5b87`, revision 1 became 3), and rolling forward
+  reused the newer one (revision 2 became 4). No image was built for either.
+- Load during the rollback, `pnpm load http://localhost:8081 240 8`: 423,171 requests in 240 s (1,763/s), all 200 on
+  all six paths, no failure. 2 `/horizontal` responses used the fragment's fallback.
+- Right after `kubectl rollout status` reported the rollback, one `/horizontal` still listed the new post; three more,
+  2 s apart, did not. The shell's keep-alive connection reached an old blog pod during its 5 s of `preStop`.
+
+### Findings
+
+- **Argo CD checks HTTPRoutes, and that orders the sync.** A route whose backend Service is missing is `Degraded`, so a
+  wave holding routes for zones in a later wave never becomes healthy. Routes go after the zones they point to.
+- **Most of the time from push to pods is waiting.** CI took about 2 min. Argo CD then took 22 s, 118 s and 146 s to
+  notice the three commits, more than the 60 s setting suggests. A cluster GitHub can reach would get a webhook.
+- **Builds by diff need every run to finish.** A zone is built only by the run whose push changed it. If a later run
+  cancelled it, or it failed, that change would never be built. Runs on `main` are not cancelled (each has its own
+  concurrency group); a failed run is re-run, or the workflow is started by hand with the zones.
+- **GitHub keeps one pending run per concurrency group and cancels the older one,** so a queued deploy could be lost.
+  The deploy job has no concurrency group; it retries from the latest `main`, and `set-image.mts` refuses to move a tag
+  to an older commit (`git merge-base --is-ancestor`).
+- **A revert deploys without a build.** The bot's commits and their reverts touch only `deploy/envs`, which the
+  workflow ignores; pushes made with the workflow's own token do not start workflows anyway.
+- **`affected-zones.mts` first accepted only a full SHA** and built every zone for anything else, such as `HEAD~1`
+  locally. CI always passes full SHAs; the script now resolves any revision.
+- **Files outside the packages affect no zone,** so the first run after adding the pipeline built nothing and had to be
+  started by hand.
+
 ## P2: Kubernetes on kind (2026-12-08)
 
 Setup: kind 0.33.0 (one node, Kubernetes 1.37.0) on Docker Desktop, Helm 4.3.3, Envoy Gateway v1.10.0, metrics-server

@@ -386,12 +386,12 @@ export const DOCS: Doc[] = [
           "Environment variables the platform set, such as the production URL, became settings of our own, such as `BLOG_INTERNAL_URL`.",
           "The platform's build and runtime became one container image per zone, built from that zone's own Dockerfile.",
           "The platform's routing layer, in a cluster, became Envoy Gateway with routes generated from `routes.json`.",
+          "The platform's build and deploy on every push became GitHub Actions, which builds only the zones a commit changes, and Argo CD, which deploys what the repository names.",
         ],
       },
       { h: "Not built yet" },
       {
         list: [
-          "A pipeline that builds and deploys only the apps a commit changes, and rolls back.",
           "Keeping the previous release's files available after a deploy, so a page that is already open keeps working.",
           "A remote on another domain.",
         ],
@@ -457,6 +457,9 @@ export const DOCS: Doc[] = [
         p: "On Kubernetes, the dev gateway's job goes to an implementation of the Gateway API, Envoy Gateway here. Each zone is one Helm release of the same chart, in a namespace of its own. Locally it all runs on a kind cluster.",
       },
       { code: "deploy/kind/up.sh\n# then open http://localhost:8081" },
+      {
+        p: "The script installs Envoy Gateway and Argo CD, and Argo CD deploys the rest from the repository: see Shipping one zone.",
+      },
       { h: "Routes come from routes.json" },
       {
         p: "`pnpm routes:k8s` turns `packages/routing/routes.json` into one HTTPRoute per zone, in `deploy/platform/routes.yaml`. A Gateway API `PathPrefix` matches whole path segments and the longest match wins, which is the rule the router follows, so the shell's route is `/` and only catches what the blog does not claim. A test fails when the committed file and the table disagree.",
@@ -488,6 +491,47 @@ export const DOCS: Doc[] = [
         ],
       },
       { code: "pnpm smoke http://localhost:8081      # routing and page checks\npnpm load http://localhost:8081 60 4   # traffic while you change something" },
+    ],
+  },
+  {
+    slug: "shipping",
+    part: "example",
+    title: "Shipping one zone",
+    summary: "CI builds only the zones a commit changes, Argo CD deploys what the repository names, and a revert rolls back.",
+    blocks: [
+      {
+        p: "Each zone ships on its own: a change to the blog builds and deploys the blog, and the shell keeps running the release it has. Two tools share the work. GitHub Actions turns a commit into images. Argo CD, inside the cluster, makes the cluster match the repository.",
+      },
+      { h: "From a commit to images" },
+      {
+        list: [
+          "Turborepo compares the push with the commit before it and lists the packages whose files changed, directly or through a workspace package they use. A zone is affected when its package is on the list. Docs, `deploy/` and the scripts affect no zone; the lockfile and `routes.json` affect every zone.",
+          "Each affected zone is built from its own `Dockerfile` for amd64 and arm64, each on a runner of that architecture, so nothing is emulated. The two builds are joined under one tag: the commit it was built from.",
+          "Pull requests run the same checks and builds, and push nothing.",
+        ],
+      },
+      { h: "From images to the cluster" },
+      {
+        list: [
+          "The last job writes the new tag into `deploy/envs/kind/<zone>.yaml` and commits it. That file is the zone's release: what it names is what runs.",
+          "Argo CD follows `main`. A root app creates the others from `deploy/argocd/apps`: the platform (namespaces and the Gateway), one app per zone (the shared chart with that zone's values file), and the routes. When one zone's file changes, only that zone's app has anything to apply.",
+          "The routes are synced last. Argo CD reports a route as degraded while the service it points to is missing, so synced with the platform, before the zones, they would hold the zones back forever.",
+        ],
+      },
+      { h: "Rolling back" },
+      {
+        p: "To roll a zone back, revert the commit that changed its tag. The revert touches only `deploy/envs`, which CI ignores, so nothing is rebuilt: the previous image is still in the registry, and Kubernetes even reuses the previous ReplicaSet. Reverting the revert rolls forward the same way.",
+      },
+      { code: "git revert <the deploy commit>\ngit push" },
+      { h: "What the local cluster showed" },
+      {
+        list: [
+          "A commit that added a blog post built only the blog's images and changed only `blog.yaml`. The blog rolled to the new release; the shell kept its pods and its ReplicaSet, and `/horizontal`, a shell page, showed the new post once the blog's pods were ready.",
+          "From push to new pods took a little over four minutes: about two in CI, then up to two more until Argo CD noticed the commit. It checks the repository every minute or so; a cluster that GitHub can reach would get a webhook instead.",
+          "Reverting that deploy commit under about 1,700 requests a second rolled the blog back with no failed request. Two `/horizontal` responses in four minutes used the fragment's fallback.",
+          "Guards: a run on `main` is never cancelled by a later one, which would leave its zones unbuilt; two pipelines that finish together retry against the latest `main`; and a zone's tag never moves back to an older commit.",
+        ],
+      },
     ],
   },
 ];

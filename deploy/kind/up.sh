@@ -34,8 +34,9 @@ for app in platform blog shell routes; do
   until kubectl get application "$app" --namespace argocd >/dev/null 2>&1; do sleep 2; done
   kubectl wait application "$app" --namespace argocd --timeout=300s \
     --for=jsonpath='{.status.health.status}'=Healthy
-  echo "$app: $(kubectl get application "$app" --namespace argocd \
-    -o jsonpath='{.status.sync.status}, {.status.health.status}, revision {.status.sync.revision}{.status.sync.revisions[0]}')"
+  # A multi-source app (platform) reports .revisions, the others .revision.
+  status='{.status.sync.status}, {.status.health.status}, revision {.status.sync.revision}{.status.sync.revisions[0]}'
+  echo "$app: $(kubectl get application "$app" --namespace argocd -o jsonpath="$status")"
 done
 
 kubectl wait --namespace mfe-gateway --for=condition=Programmed gateway/mfe-lite --timeout=120s

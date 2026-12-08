@@ -5,8 +5,9 @@ composed by path (vertical) and on one page (horizontal). It is a port of [MFE L
 which ran on Vercel Microfrontends and `remote-components`. This version drops both, so it can run in containers on
 Kubernetes, on AWS, Azure or anywhere else.
 
-**Status: P2, Kubernetes on one machine.** The site runs with Node, as containers under Docker Compose, or on a local
-kind cluster behind Envoy Gateway. Pipelines and a cloud come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
+**Status: P3, CI/CD and GitOps.** The site runs with Node, as containers under Docker Compose, or on a local kind
+cluster behind Envoy Gateway, where Argo CD deploys the images GitHub Actions built for the zones each commit changed.
+A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
 
 | Piece | Package | Role |
 |---|---|---|
@@ -15,8 +16,9 @@ kind cluster behind Envoy Gateway. Pipelines and a cloud come in later phases ([
 | `packages/routing` | `@mfe-lite/routing` | `routes.json`, the one routing table; the router built from it; the dev gateway |
 | `packages/ui` | `@mfe-lite/ui` | Shared header, `ZoneLink`, badges, the likes context |
 | `compose.yaml` | | The gateway and both zones as containers |
-| `deploy/` | | One Helm chart for every zone, the Gateway and its generated routes, per-environment values, the kind cluster |
-| `scripts/` | | `smoke.mts` (routing and page checks) and `load.mts` (traffic during a change), for any of the above |
+| `deploy/` | | One Helm chart for every zone, the Gateway and its generated routes, per-environment values, the Argo CD apps, the kind cluster |
+| `.github/workflows/ci.yaml` | | Checks every change; on `main`, builds the affected zones, publishes their images and commits the new tags |
+| `scripts/` | | `smoke.mts` (routing and page checks) and `load.mts` (traffic during a change), for any of the above; `affected-zones.mts` and `set-image.mts`, used by CI |
 
 ## What replaced what
 
@@ -29,6 +31,7 @@ kind cluster behind Envoy Gateway. Pipelines and a cloud come in later phases ([
 | `remote-components`: the host fetches a remote's HTML and hydrates its JavaScript | Two mechanisms: an **HTML fragment** for the server-rendered card, **Module Federation 2** for the interactive one |
 | Platform variables such as `VERCEL_PROJECT_PRODUCTION_URL` | Our own settings: `BLOG_INTERNAL_URL`, `ZONE_<NAME>_URL` |
 | Vercel builds each project and runs it for us | One image per zone, built from that zone's own `Dockerfile`, plus one for the gateway |
+| A deployment per project on every push, instant rollback | CI builds only the zones a commit changes; Argo CD deploys what `deploy/envs` names; a revert rolls back |
 
 ## Run it
 
@@ -65,15 +68,16 @@ Open http://localhost:8080. See [Containers](#containers) for what is in the ima
 On a local Kubernetes cluster, with Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm:
 
 ```bash
-deploy/kind/up.sh     # cluster, Envoy Gateway, both zones; then open http://localhost:8081
+deploy/kind/up.sh     # cluster, Envoy Gateway, Argo CD, which deploys both zones; then open http://localhost:8081
 pnpm smoke http://localhost:8081
 deploy/kind/down.sh
 ```
 
-Images are tagged `local`, and a pod only changes when its image tag does: after rebuilding, run
-`kubectl rollout restart deployment/<zone> -n mfe-<zone>`.
+The cluster runs what `main` names in `deploy/envs/kind`: the public images CI published, pulled from GitHub's
+container registry. A change reaches it by a commit, not from your working tree; Compose is the way to run uncommitted
+code in containers. A fork points `repoURL` in `deploy/argocd` at itself.
 
-See [Kubernetes](#kubernetes) for how it is put together.
+See [Kubernetes](#kubernetes) for how it is put together and [Shipping a zone](#shipping-a-zone) for the pipeline.
 
 `pnpm test` runs the routing contract and shared-likes tests; `pnpm typecheck` and `pnpm build` cover the rest.
 
@@ -201,6 +205,41 @@ On kind (details in [EVIDENCE.md](EVIDENCE.md)):
   blog's own paths answer 503 until its pods are back.
 - Under that load the autoscalers took both zones from 2 to 4 pods.
 
+## Shipping a zone
+
+```mermaid
+flowchart LR
+  P[push to main] --> C["check<br/>tests, chart, affected zones"]
+  C --> I["image<br/>each zone × amd64, arm64"]
+  I --> U["publish<br/>ghcr.io/…/zone:commit"]
+  U --> D["deploy<br/>commit the tag to deploy/envs/kind"]
+  D -.->|Argo CD follows main| K["cluster<br/>only that zone rolls"]
+```
+
+- **Only what changed.** `scripts/affected-zones.mts` asks Turborepo which packages differ from the commit before the
+  push; a zone is affected when its package is on the list, directly or through `packages/ui` or `packages/routing`.
+  Docs, `deploy/`, `scripts/` and the workflow affect no zone; the lockfile and `routes.json` affect every zone. To
+  build zones anyway, start the workflow by hand with `zones=shell,blog`.
+- **One tag for both platforms.** Each zone is built for amd64 and arm64 on native runners, pushed by digest, and joined
+  under the commit SHA. Pull requests build the same images and push nothing.
+- **Git is the release.** The `deploy` job writes the tag into `deploy/envs/kind/<zone>.yaml` and commits it.
+  `deploy/argocd/root.yaml` is the one app applied by hand; it creates `platform` (namespaces, Gateway), one app per
+  zone (the shared chart and that zone's values file) and `routes`, synced last because Argo CD counts a route whose
+  service is missing as degraded.
+- **Rollback is a revert.** Reverting a deploy commit touches only `deploy/envs`, which CI ignores, so nothing is
+  rebuilt and Argo CD rolls the zone back to an image that is still in the registry.
+- **Races.** Runs on `main` are never cancelled, so no push goes unbuilt. Two deploy jobs that finish together retry
+  against the latest `main`, and `scripts/set-image.mts` never moves a zone's tag back to an older commit.
+
+On kind (details in [EVIDENCE.md](EVIDENCE.md)):
+
+- A commit that only added a blog post built only the blog, for both platforms, and committed only `blog.yaml`. The
+  blog rolled; the shell kept its pods and its ReplicaSet; `/horizontal` showed the new post.
+- Push to new pods took about four minutes: two in CI, up to two more until Argo CD polled the repository. A cluster
+  GitHub can reach would get a webhook instead.
+- Reverting the deploy commit under about 1,700 requests a second: no failed request, no CI run, and Kubernetes reused
+  the blog's previous ReplicaSet. Two `/horizontal` responses used the fragment's fallback.
+
 ## Roadmap
 
 | Phase | Scope |
@@ -208,7 +247,7 @@ On kind (details in [EVIDENCE.md](EVIDENCE.md)):
 | **P0** (done) | Local spike: routing table, dev gateway, `ZoneLink`, asset prefix, HTML fragment, Module Federation with a shared context |
 | **P1** (done) | Docker: one image per zone (`output: "standalone"`) and one for the gateway, Compose with health checks and a read-only filesystem |
 | **P2** (done) | Kubernetes on kind: one Helm chart for every zone, Envoy Gateway with routes generated from `routes.json`, network policies |
-| P3 | CI/CD and GitOps: build only affected apps, push images, Argo CD deploys each app on its own; rollback by reverting a tag |
+| **P3** (done) | CI/CD and GitOps: GitHub Actions builds only the affected zones for amd64 and arm64 and commits their tags; Argo CD deploys each zone on its own; a revert rolls back |
 | P4 | Static files on object storage so a deploy keeps the previous release's files; per-PR previews |
 | P5 | AWS (EKS) and Azure (AKS) with OpenTofu; only the infrastructure layer differs |
 | P6 | Observability and docs |
