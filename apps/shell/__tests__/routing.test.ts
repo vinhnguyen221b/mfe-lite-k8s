@@ -1,7 +1,9 @@
-// Routing contract tests: packages/routing/routes.json, the router built from it, and the shell's proxy matcher.
+// Routing contract tests: packages/routing/routes.json, the router built from it, the shell's proxy matcher and the
+// cluster's HTTPRoutes generated from the same table.
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
-import { ROUTES, createRouter, validateRoutes, zoneFor, type Routes } from "@mfe-lite/routing";
+import { ROUTES, createRouter, httpRoutesYaml, validateRoutes, zoneFor, type Routes } from "@mfe-lite/routing";
 import { config as proxyConfig } from "../proxy";
 
 const SHELL_PATHS = ["/", "/does-not-exist", "/horizontal", "/blogroll", "/docsify", "/fragmentation", "/_zonesx"];
@@ -56,5 +58,18 @@ describe("shell proxy matcher", () => {
 
   it("skips every path routes.json gives to the blog, and framework assets", () => {
     for (const path of [...BLOG_PATHS, "/_next/static/chunks/a.js"]) expect(matches(path), path).toBe(false);
+  });
+});
+
+describe("cluster routes", () => {
+  it("deploy/platform/routes.yaml is what routes.json generates (run pnpm routes:k8s)", () => {
+    const committed = readFileSync(new URL("../../../deploy/platform/routes.yaml", import.meta.url), "utf8");
+    expect(committed).toBe(httpRoutesYaml(ROUTES));
+  });
+
+  it("gives the default zone / and every other zone exactly its prefixes", () => {
+    const yaml = httpRoutesYaml(ROUTES);
+    const values = [...yaml.matchAll(/value: (\S+)/g)].map((m) => m[1]);
+    expect(values).toEqual(["/", ...(ROUTES.zones.blog.pathPrefixes ?? [])]);
   });
 });

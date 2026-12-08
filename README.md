@@ -5,8 +5,8 @@ composed by path (vertical) and on one page (horizontal). It is a port of [MFE L
 which ran on Vercel Microfrontends and `remote-components`. This version drops both, so it can run in containers on
 Kubernetes, on AWS, Azure or anywhere else.
 
-**Status: P1, containers.** The site runs on one machine, with Node or as three containers under Docker Compose.
-Kubernetes and a cloud come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
+**Status: P2, Kubernetes on one machine.** The site runs with Node, as containers under Docker Compose, or on a local
+kind cluster behind Envoy Gateway. Pipelines and a cloud come in later phases ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
 
 | Piece | Package | Role |
 |---|---|---|
@@ -15,12 +15,14 @@ Kubernetes and a cloud come in later phases ([roadmap](#roadmap)). The recorded 
 | `packages/routing` | `@mfe-lite/routing` | `routes.json`, the one routing table; the router built from it; the dev gateway |
 | `packages/ui` | `@mfe-lite/ui` | Shared header, `ZoneLink`, badges, the likes context |
 | `compose.yaml` | | The gateway and both zones as containers |
+| `deploy/` | | One Helm chart for every zone, the Gateway and its generated routes, per-environment values, the kind cluster |
+| `scripts/` | | `smoke.mts` (routing and page checks) and `load.mts` (traffic during a change), for any of the above |
 
 ## What replaced what
 
 | On Vercel | Here |
 |---|---|
-| The microfrontends routing layer, reading `microfrontends.json` | A gateway reading `packages/routing/routes.json`: `scripts/dev-gateway.ts` locally, a Kubernetes Gateway later |
+| The microfrontends routing layer, reading `microfrontends.json` | `packages/routing/routes.json`, read by the dev gateway locally and turned into Gateway API routes for Envoy Gateway in a cluster |
 | `withMicrofrontends`, a hashed asset prefix (`/vc-ap-<hash>`) | `assetPrefix: "/_zones/blog"`, the Next.js multi-zones pattern |
 | `Link` and `PrefetchCrossZoneLinks` from `@vercel/microfrontends` | `ZoneLink`: `next/link` inside a zone, a plain `<a>` across zones |
 | The microfrontends local proxy on :3024 | The dev gateway on :3024, plain Node, no dependencies |
@@ -59,6 +61,19 @@ docker compose up --build --wait   # gateway on :8080, the zones behind it
 ```
 
 Open http://localhost:8080. See [Containers](#containers) for what is in the images.
+
+On a local Kubernetes cluster, with Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm:
+
+```bash
+deploy/kind/up.sh     # cluster, Envoy Gateway, both zones; then open http://localhost:8081
+pnpm smoke http://localhost:8081
+deploy/kind/down.sh
+```
+
+Images are tagged `local`, and a pod only changes when its image tag does: after rebuilding, run
+`kubectl rollout restart deployment/<zone> -n mfe-<zone>`.
+
+See [Kubernetes](#kubernetes) for how it is put together.
 
 `pnpm test` runs the routing contract and shared-likes tests; `pnpm typecheck` and `pnpm build` cover the rest.
 
@@ -155,13 +170,44 @@ how it is built; the gateway's is in `packages/routing`. All of them build from 
 - **Scan.** Grype finds no critical vulnerabilities. The high ones are in Alpine's busybox, with no fix published yet;
   deleting npm took out the 28 findings in its bundled dependencies.
 
+## Kubernetes
+
+```mermaid
+flowchart LR
+  B[Browser] -->|:8081| E["Envoy (Gateway mfe-lite)<br/>envoy-gateway-system"]
+  E -->|"HTTPRoute shell: /"| S["shell pods<br/>mfe-shell"]
+  E -->|"HTTPRoute blog: /blog, /docs, …"| BL["blog pods<br/>mfe-blog"]
+  S -->|"fragment: blog.mfe-blog.svc"| BL
+```
+
+- **Routes come from the table.** `pnpm routes:k8s` writes `deploy/platform/routes.yaml` from `routes.json`: one
+  HTTPRoute per zone, in the zone's namespace. A Gateway API `PathPrefix` matches whole segments and the longest match
+  wins, the router's own rule, so the shell's route is `/`. A test fails when the file and the table disagree.
+- **One chart for every zone.** `deploy/charts/mfe-app` renders a Deployment, Service, HorizontalPodAutoscaler,
+  PodDisruptionBudget and NetworkPolicy from a values file per zone (`deploy/envs/kind/shell.yaml`, `blog.yaml`).
+  Rolling updates add a pod before removing one; probes call `/healthz`; a pod keeps serving for 5 s after it is told
+  to stop, so the gateway drops it first.
+- **Namespaces and policies.** Each zone has a namespace that enforces the `restricted` Pod Security Standard, and only
+  namespaces labelled `mfe-lite/zone` may attach routes to the Gateway. Only Envoy reaches a zone's pods; the blog also
+  admits `mfe-shell`, whose server fetches the fragment.
+- **Per environment.** The chart, the routes and the Gateway are the same everywhere. An environment brings its values
+  files and an `EnvoyProxy` saying how Envoy is exposed: on kind, NodePort 30080, published on localhost:8081.
+
+On kind (details in [EVIDENCE.md](EVIDENCE.md)):
+
+- `pnpm smoke` passes all 20 checks, and the shared like count works on `/horizontal` as before.
+- Rolling both zones to a new image under about 1,000 requests a second: no 5xx, no fragment fallback.
+- With every blog pod deleted, or the blog scaled to zero, `/horizontal` keeps answering 200 with its fallbacks; the
+  blog's own paths answer 503 until its pods are back.
+- Under that load the autoscalers took both zones from 2 to 4 pods.
+
 ## Roadmap
 
 | Phase | Scope |
 |---|---|
 | **P0** (done) | Local spike: routing table, dev gateway, `ZoneLink`, asset prefix, HTML fragment, Module Federation with a shared context |
 | **P1** (done) | Docker: one image per zone (`output: "standalone"`) and one for the gateway, Compose with health checks and a read-only filesystem |
-| P2 | Kubernetes on kind: one Helm chart for every app, Envoy Gateway with routes generated from `routes.json`, network policies |
+| **P2** (done) | Kubernetes on kind: one Helm chart for every zone, Envoy Gateway with routes generated from `routes.json`, network policies |
 | P3 | CI/CD and GitOps: build only affected apps, push images, Argo CD deploys each app on its own; rollback by reverting a tag |
 | P4 | Static files on object storage so a deploy keeps the previous release's files; per-PR previews |
 | P5 | AWS (EKS) and Azure (AKS) with OpenTofu; only the infrastructure layer differs |

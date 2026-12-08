@@ -1,0 +1,32 @@
+# The one entry point, in place of the dev gateway: Envoy Gateway implements it, and each zone attaches the
+# HTTPRoute generated for it from routes.json (routes.yaml). How the Envoy pods are exposed is per environment: the
+# Gateway reads an EnvoyProxy named "proxy" in its own namespace (deploy/envs/<env>/envoy-proxy.yaml).
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mfe-lite
+  namespace: mfe-gateway
+spec:
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              mfe-lite/zone: "true"

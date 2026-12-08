@@ -1,0 +1,54 @@
+# Defaults for one zone. Each environment passes a values file per zone, e.g. deploy/envs/kind/blog.yaml.
+
+# The zone this release runs: names the Deployment and Service, and must match its name in routes.json, because the
+# generated HTTPRoute sends that zone's paths to the Service of the same name.
+zone: ""
+
+image:
+  repository: ""
+  tag: local
+  pullPolicy: IfNotPresent
+
+# The port the Next.js server listens on in the container (PORT).
+containerPort: 3000
+
+service:
+  # The port in routes.json's cluster naming (packages/routing/src/gateway-api.ts).
+  port: 80
+
+# Plain environment variables, e.g. BLOG_INTERNAL_URL for the shell.
+env: {}
+
+# Used when autoscaling is off. With autoscaling on, the HorizontalPodAutoscaler owns the replica count.
+replicas: 2
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 384Mi
+
+healthPath: /healthz
+
+# Seconds a pod keeps serving after it is told to stop, so the gateway and kube-proxy take it out of rotation
+# before the server exits. Next.js exits as soon as it gets SIGTERM, which comes after this.
+preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 30
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+networkPolicy:
+  enabled: true
+  # The namespace of the gateway's Envoy pods, which may always reach this zone.
+  gatewayNamespace: envoy-gateway-system
+  # Other namespaces whose pods may call this zone directly, e.g. the shell fetching the blog's fragment.
+  allowFromNamespaces: []

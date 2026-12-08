@@ -1,0 +1,20 @@
+# On kind there is no cloud load balancer: expose the Envoy pods on a fixed NodePort, which deploy/kind/cluster.yaml
+# maps to localhost:8081.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: proxy
+  namespace: mfe-gateway
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: NodePort
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 80
+                  nodePort: 30080

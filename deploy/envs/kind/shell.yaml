@@ -1,0 +1,9 @@
+# The shell zone on the local kind cluster. The CI phase will write image tags here.
+zone: shell
+image:
+  repository: mfe-lite-k8s/shell
+  tag: local
+containerPort: 3000
+env:
+  # Server-side fetch of the blog's fragment, inside the cluster, not through the gateway.
+  BLOG_INTERNAL_URL: http://blog.mfe-blog.svc.cluster.local

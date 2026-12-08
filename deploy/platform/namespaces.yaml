@@ -1,0 +1,25 @@
+# One namespace per zone, so each team's pods, Service, HTTPRoute and policies live apart. Pods there must meet the
+# "restricted" Pod Security Standard. The label lets those namespaces attach routes to the shared Gateway.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mfe-shell
+  labels:
+    mfe-lite/zone: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mfe-blog
+  labels:
+    mfe-lite/zone: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# The shared Gateway. The Envoy pods that serve it run in envoy-gateway-system.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mfe-gateway

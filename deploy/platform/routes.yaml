@@ -1,0 +1,53 @@
+# Generated from packages/routing/routes.json by "pnpm routes:k8s". Do not edit: change routes.json, run it
+# again and commit both. A test fails when this file and routes.json disagree.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shell
+  namespace: mfe-shell
+  labels:
+    app.kubernetes.io/part-of: mfe-lite
+spec:
+  parentRefs:
+    - name: mfe-lite
+      namespace: mfe-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: shell
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: blog
+  namespace: mfe-blog
+  labels:
+    app.kubernetes.io/part-of: mfe-lite
+spec:
+  parentRefs:
+    - name: mfe-lite
+      namespace: mfe-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /blog
+        - path:
+            type: PathPrefix
+            value: /docs
+        - path:
+            type: PathPrefix
+            value: /fragments
+        - path:
+            type: PathPrefix
+            value: /_zones/blog
+        - path:
+            type: PathPrefix
+            value: /_remotes/blog
+      backendRefs:
+        - name: blog
+          port: 80

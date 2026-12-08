@@ -2,6 +2,66 @@
 
 Recorded checks, newest first. Each section says how it was run and what came out.
 
+## P2: Kubernetes on kind (2026-12-08)
+
+Setup: kind 0.33.0 (one node, Kubernetes 1.37.0) on Docker Desktop, Helm 4.3.3, Envoy Gateway v1.10.0, metrics-server
+chart 3.14.0 (v0.9.0). `deploy/kind/up.sh` from nothing: 156 s, most of it pulling the node and Envoy images. Run again
+on the running cluster: 29 s, no error, `pnpm smoke` passes. Traffic came from `pnpm load` (4 clients) on the same Mac,
+through localhost:8081.
+
+### Deployed
+
+- Envoy Gateway's proxy, two shell pods in `mfe-shell`, two blog pods in `mfe-blog`, all ready. Gateway `mfe-lite`
+  `Programmed=True`; HTTPRoutes `shell` and `blog` `Accepted=True`, `ResolvedRefs=True`.
+- `kind load docker-image` worked with Docker Desktop's containerd image store; no registry needed.
+- `pnpm test`: 15 tests pass, including the check that `deploy/platform/routes.yaml` is what `routes.json` generates.
+
+### Checks
+
+- `pnpm smoke http://localhost:8081`: 20 of 20, the same routing table and page checks as P0 and P1 (status and
+  `x-mfe-zone` for 11 paths, the shadow root with both posts, the blog's files only under `/_zones/blog/_next`, the
+  federated entry and exposed chunk).
+- In the browser: the fragment in an open shadow root with 2 posts; manifest, entry and chunk 200; button
+  `data-store="shell"`; three clicks take the button, the shell's panel, the header and `localStorage` to 3; no console
+  errors.
+
+| Who calls | blog Service | shell Service |
+|---|---|---|
+| a shell pod (`mfe-shell`) | 200 | timeout |
+| a blog pod (`mfe-blog`) | timeout | timeout |
+| a new pod in `default` | timeout | timeout |
+
+- Pod Security: a bare `kubectl run` in `mfe-blog` is refused (`violates PodSecurity "restricted:latest"`); the chart's
+  pods are admitted.
+- An HTTPRoute for `/blog` from the unlabelled `default` namespace: `Accepted=False`, `NotAllowedByListeners`; `/blog`
+  still reaches the blog.
+
+### Failure and change under load
+
+| What happened | Requests | Result |
+|---|---|---|
+| Both zones rolled to a new image (`helm upgrade --set image.tag=v2`), blog then shell, 8 s each | 76,843 in 75 s, about 1,000/s | All 200. `/horizontal` never fell back. `/healthz` reports `v2` |
+| Every blog pod force-deleted (4 pods) | 24,006 in 25 s | `/` and `/horizontal` all 200, no fallback. The blog's paths answered 503 from 5.1 s to 5.6 s (395 requests) |
+| Blog scaled to 0 at 5 s, back to 2 at 20 s | 19,327 in 30 s | `/horizontal` all 200, 334 with the fragment's fallback. The blog's paths kept answering 200 until 10.2 s, then 503 until 21.8 s; 2 of them hit the client's 10 s timeout |
+
+- Autoscaling: under this load the shell's pods used about 370m CPU each against a 100m request, and both autoscalers
+  went from 2 to 4 pods (the maximum) within about 16 s of the load starting.
+
+### Findings
+
+- **Envoy keeps using terminating pods when no ready pod is left.** After the blog was scaled to 0, its paths kept
+  answering 200 for the 5 s of `preStop` sleep and failed only when the servers exited. During a rollout, when ready
+  pods exist, no request failed.
+- **The shell's direct calls to the blog survived the rollout.** A keep-alive connection to a Service is pinned to one
+  pod, so a fragment fetch could have hit a pod as it exited; with 5 s of `preStop`, none fell back.
+- **A zone's own pods cannot call its Service.** The policy admits only the gateway and the namespaces a zone lists;
+  nothing needs more.
+- **A rebuilt image under the same tag does not roll.** After a docs change, `up.sh` loaded a new `blog:local` and
+  `helm upgrade` made revision 4, but the blog's pods stayed the same and served the old page until
+  `kubectl rollout restart`. The CI phase tags each image with its commit.
+- **The autoscalers log "did not receive metrics"** for a minute after a rollout, until the new pods have been
+  measured. They keep their size meanwhile.
+
 ## P1: containers (2026-12-08)
 
 Setup: Docker Desktop 28.3.2 on Apple silicon (images are `linux/arm64`), Compose 2.38.2. Base

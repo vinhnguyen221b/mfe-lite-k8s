@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mfe-app
+description: One zone of MFE Lite. The same chart deploys every zone; only the values differ.
+type: application
+version: 0.1.0
+appVersion: "local"

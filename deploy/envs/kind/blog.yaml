@@ -1,0 +1,9 @@
+# The blog zone on the local kind cluster. The CI phase will write image tags here.
+zone: blog
+image:
+  repository: mfe-lite-k8s/blog
+  tag: local
+containerPort: 3001
+networkPolicy:
+  # The shell's server fetches /fragments/latest-posts directly.
+  allowFromNamespaces: [mfe-shell]

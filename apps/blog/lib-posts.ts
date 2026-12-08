@@ -380,12 +380,12 @@ export const DOCS: Doc[] = [
           "`remote-components` became two mechanisms: an HTML fragment for the server-rendered card, and Module Federation for the interactive one.",
           "Environment variables the platform set, such as the production URL, became settings of our own, such as `BLOG_INTERNAL_URL`.",
           "The platform's build and runtime became one container image per zone, built from that zone's own Dockerfile.",
+          "The platform's routing layer, in a cluster, became Envoy Gateway with routes generated from `routes.json`.",
         ],
       },
       { h: "Not built yet" },
       {
         list: [
-          "A Kubernetes deployment of the images, with the cluster's gateway in front.",
           "A pipeline that builds and deploys only the apps a commit changes, and rolls back.",
           "Keeping the previous release's files available after a deploy, so a page that is already open keeps working.",
           "A remote on another domain.",
@@ -440,6 +440,49 @@ export const DOCS: Doc[] = [
       {
         p: "When the blog is back, `/horizontal` shows its fragment and button again without restarting the shell or the gateway.",
       },
+    ],
+  },
+  {
+    slug: "kubernetes",
+    part: "example",
+    title: "Kubernetes",
+    summary: "One chart for every zone, routes generated from the same table, and Envoy as the gateway.",
+    blocks: [
+      {
+        p: "On Kubernetes, the dev gateway's job goes to an implementation of the Gateway API, Envoy Gateway here. Each zone is one Helm release of the same chart, in a namespace of its own. Locally it all runs on a kind cluster.",
+      },
+      { code: "deploy/kind/up.sh\n# then open http://localhost:8081" },
+      { h: "Routes come from routes.json" },
+      {
+        p: "`pnpm routes:k8s` turns `packages/routing/routes.json` into one HTTPRoute per zone, in `deploy/platform/routes.yaml`. A Gateway API `PathPrefix` matches whole path segments and the longest match wins, which is the rule the router follows, so the shell's route is `/` and only catches what the blog does not claim. A test fails when the committed file and the table disagree.",
+      },
+      { h: "One chart for every zone" },
+      {
+        list: [
+          "A rolling update starts a new pod and waits for it to be ready before it stops an old one, so capacity never drops.",
+          "Readiness, liveness and startup probes all call `/healthz`, which never calls another zone.",
+          "Before a pod stops, it keeps serving for a few seconds, long enough for the gateway to stop sending it requests.",
+          "An autoscaler on CPU, a disruption budget, and a network policy that admits only the gateway's Envoy pods and the namespaces a zone lists.",
+          "Pods meet the restricted Pod Security Standard: a non-root user, a read-only filesystem, no Linux capabilities. Next.js writes only to in-memory volumes.",
+        ],
+      },
+      { h: "Who may call whom" },
+      {
+        p: "The shell and the blog run in `mfe-shell` and `mfe-blog`. Only Envoy reaches the shell. The blog also admits `mfe-shell`, because the shell's server fetches the blog's fragment directly at `http://blog.mfe-blog.svc.cluster.local`. A pod anywhere else cannot open a connection to either.",
+      },
+      { h: "Per environment" },
+      {
+        p: "The chart, the routes and the Gateway are the same everywhere. An environment brings a values file per zone and the way Envoy is exposed: on kind a fixed NodePort that `deploy/kind/cluster.yaml` publishes on port 8081, on a cloud a load balancer.",
+      },
+      { h: "What the local cluster showed" },
+      {
+        list: [
+          "Rolling both zones to a new image under about a thousand requests a second gave no errors, and `/horizontal` never fell back.",
+          "With every blog pod deleted, or the blog scaled to zero, `/horizontal` kept answering 200 with its fallbacks, while the blog's own paths answered 503 until its pods were back.",
+          "Under the same load the autoscalers took both zones from two pods to four.",
+        ],
+      },
+      { code: "pnpm smoke http://localhost:8081      # routing and page checks\npnpm load http://localhost:8081 60 4   # traffic while you change something" },
     ],
   },
 ];

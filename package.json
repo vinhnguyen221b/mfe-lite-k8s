@@ -11,7 +11,10 @@
     "build": "turbo build",
     "typecheck": "turbo typecheck",
     "test": "turbo test",
-    "gateway": "pnpm --filter @mfe-lite/routing gateway"
+    "gateway": "pnpm --filter @mfe-lite/routing gateway",
+    "routes:k8s": "pnpm --filter @mfe-lite/routing routes:k8s",
+    "smoke": "node scripts/smoke.mts",
+    "load": "node scripts/load.mts"
   },
   "devDependencies": {
     "turbo": "^2.11.10",

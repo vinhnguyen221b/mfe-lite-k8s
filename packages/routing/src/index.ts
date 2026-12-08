@@ -2,6 +2,7 @@ import routes from "../routes.json";
 import { createRouter, type Routes } from "./match";
 
 export { createRouter, underPrefix, validateRoutes, type Routes, type ZoneConfig } from "./match";
+export { CLUSTER, httpRoutesYaml } from "./gateway-api";
 
 /** The one routing table: packages/routing/routes.json. */
 export const ROUTES: Routes = routes;
