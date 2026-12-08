@@ -3,7 +3,7 @@
 zone: blog
 image:
   repository: ghcr.io/vinhnguyen221b/mfe-lite-k8s/blog
-  tag: 60c6f6ddfe7aa7fbe987c8eb7ff61f37a822e878
+  tag: 0478c0065cdd863f074f1364201d160e8775295e
 containerPort: 3001
 networkPolicy:
   # The shell's server fetches /fragments/latest-posts directly.
