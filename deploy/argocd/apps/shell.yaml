@@ -1,12 +1,12 @@
 # The shell zone: the shared chart with deploy/envs/kind/shell.yaml, whose image tag CI writes.
-# Wave 2: after the blog, so its first pages get the blog's fragment rather than the fallback.
+# Wave 1: after the platform app has made its namespace.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: shell
   namespace: argocd
   annotations:
-    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-wave: "1"
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:

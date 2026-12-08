@@ -28,9 +28,9 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version "$ARGO_CD_CHART_VERSION" --namespace argocd --create-namespace \
   --values deploy/kind/argocd-values.yaml --wait
 
-echo "== hand over to Argo CD: the root app creates the platform app, then the blog, then the shell"
+echo "== hand over to Argo CD: the root app creates the platform app, then the zones, then the routes"
 kubectl apply -f deploy/argocd/root.yaml
-for app in platform blog shell; do
+for app in platform blog shell routes; do
   until kubectl get application "$app" --namespace argocd >/dev/null 2>&1; do sleep 2; done
   kubectl wait application "$app" --namespace argocd --timeout=300s \
     --for=jsonpath='{.status.health.status}'=Healthy

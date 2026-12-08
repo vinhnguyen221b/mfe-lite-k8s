@@ -1,5 +1,5 @@
 # The blog zone: the shared chart with deploy/envs/kind/blog.yaml, whose image tag CI writes.
-# Wave 1: before the shell, whose pages fetch the blog's fragment.
+# Wave 1: after the platform app has made its namespace.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

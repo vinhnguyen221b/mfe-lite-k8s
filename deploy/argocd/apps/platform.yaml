@@ -1,5 +1,5 @@
-# Shared by every zone: the namespaces, the Gateway, the routes generated from routes.json, and the kind-only
-# EnvoyProxy. Wave 0, so the namespaces and their Pod Security labels exist before any zone is synced.
+# Shared by every zone: the namespaces, the Gateway and the kind-only EnvoyProxy. Wave 0, so the namespaces and
+# their Pod Security labels exist before any zone is synced. The routes are a separate app (routes.yaml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -15,6 +15,8 @@ spec:
     - repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
       targetRevision: main
       path: deploy/platform
+      directory:
+        exclude: routes.yaml
     - repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
       targetRevision: main
       path: deploy/envs/kind
