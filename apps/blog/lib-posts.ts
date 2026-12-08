@@ -1,4 +1,9 @@
 export const POSTS = [
+  {
+    slug: "one-zone-at-a-time",
+    title: "One zone at a time",
+    body: "This post shipped on its own: CI built only the blog, and Argo CD rolled only the blog.",
+  },
   { slug: "hello-world", title: "Hello, world", body: "First post from the blog zone." },
   { slug: "why-microfrontends", title: "Why microfrontends", body: "Teams ship on their own schedule behind one domain." },
 ];
