@@ -1,0 +1,30 @@
+# Argo CD on the local cluster (chart argo-cd, installed by deploy/kind/up.sh). One replica of each part; no single
+# sign-on, notifications or ApplicationSets, which this demo does not use.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+applicationSet:
+  replicas: 0
+configs:
+  params:
+    # The UI is reached through kubectl port-forward on localhost, so the server speaks plain HTTP.
+    server.insecure: true
+  cm:
+    # Look for new commits every minute (the default is two, plus up to one of jitter). A real cluster would get a
+    # webhook from GitHub instead; GitHub cannot reach a laptop.
+    timeout.reconciliation: 60s
+    timeout.reconciliation.jitter: 10s
+    # Report a child Application's health to its parent, so the root app waits for each sync wave to be healthy
+    # before it starts the next one. Argo CD stopped doing this by default in version 1.8.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then
+          hs.message = obj.status.health.message
+        end
+      end
+      return hs

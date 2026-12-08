@@ -1,0 +1,187 @@
+# Build, publish and deploy only what a commit changes.
+#   check    typecheck, tests, the chart for every zone; which zones does the commit affect?
+#   image    build each affected zone for amd64 and arm64, each on a native runner; on main, push by digest
+#   publish  one tag per zone for both platforms: the commit SHA
+#   deploy   write the new tags into deploy/envs/kind/<zone>.yaml and push; Argo CD rolls out those zones
+# Rolling back is reverting a deploy commit. Commits that touch only deploy/envs or Markdown do not run this
+# workflow, so a revert is deployed as it is and nothing is rebuilt. If a run fails, its zones are not built: run the
+# failed jobs again, or start the workflow by hand with those zones.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["deploy/envs/**", "**/*.md"]
+  pull_request:
+    paths-ignore: ["deploy/envs/**", "**/*.md"]
+  workflow_dispatch:
+    inputs:
+      zones:
+        description: Zones to build and deploy even if unchanged, comma-separated (shell,blog)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Runs on main never cancel or queue behind each other: each one
+# builds the zones its own push changed, and a cancelled run would leave those zones unbuilt.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository }}
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      zones: ${{ steps.zones.outputs.zones }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Lint and render the chart with every zone's values
+        run: |
+          for values in deploy/envs/*/shell.yaml deploy/envs/*/blog.yaml; do
+            helm lint deploy/charts/mfe-app --strict --values "$values"
+            helm template check deploy/charts/mfe-app --values "$values" > /dev/null
+          done
+      - name: Zones this commit affects
+        id: zones
+        env:
+          BASE: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha
+            || github.event_name == 'workflow_dispatch' && github.sha
+            || github.event.before }}
+          EXTRA: ${{ inputs.zones }}
+        run: |
+          zones=$(node scripts/affected-zones.mts "$BASE" "$EXTRA")
+          echo "zones=$zones" >> "$GITHUB_OUTPUT"
+          echo "Zones to build: $zones" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: check
+    if: needs.check.outputs.zones != '[]'
+    strategy:
+      matrix:
+        zone: ${{ fromJSON(needs.check.outputs.zones) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/${{ matrix.zone }}/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: APP_VERSION=${{ github.sha }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ matrix.zone }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
+          cache-from: type=gha,scope=${{ matrix.zone }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.zone }}-${{ matrix.arch }}
+      - name: Keep the digest for the publish job
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.zone }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [check, image]
+    if: needs.check.outputs.zones != '[]' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        zone: ${{ fromJSON(needs.check.outputs.zones) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.zone }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag both platforms with the commit
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ matrix.zone }}
+        run: |
+          sources=()
+          for digest in *; do sources+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
+
+  deploy:
+    needs: [check, publish]
+    if: needs.check.outputs.zones != '[]' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      # Two pipelines can finish at once. Each attempt starts again from the latest main, so a tag another run wrote
+      # meanwhile is seen, and set-image never moves a zone back to an older commit.
+      - name: Point the kind environment at the new images
+        env:
+          ZONES: ${{ needs.check.outputs.zones }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            for zone in $(jq -r '.[]' <<< "$ZONES"); do
+              node scripts/set-image.mts kind "$zone" "$REGISTRY/$zone" "$GITHUB_SHA"
+            done
+            git add deploy/envs
+            if git diff --cached --quiet; then
+              echo "Nothing to deploy: every zone already names this commit or a later one."
+              exit 0
+            fi
+            git commit --quiet --message "deploy(kind): $(jq -r 'join(", ")' <<< "$ZONES") at ${GITHUB_SHA::7}"
+            git push origin HEAD:main && exit 0
+            sleep $((attempt * 3))
+          done
+          exit 1

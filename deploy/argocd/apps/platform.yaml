@@ -1,0 +1,28 @@
+# Shared by every zone: the namespaces, the Gateway, the routes generated from routes.json, and the kind-only
+# EnvoyProxy. Wave 0, so the namespaces and their Pod Security labels exist before any zone is synced.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    - repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
+      targetRevision: main
+      path: deploy/platform
+    - repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
+      targetRevision: main
+      path: deploy/envs/kind
+      directory:
+        include: envoy-proxy.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

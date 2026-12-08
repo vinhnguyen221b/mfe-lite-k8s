@@ -1,4 +1,5 @@
-# The shell zone on the local kind cluster. The CI phase will write image tags here.
+# The shell zone on the local kind cluster. Argo CD deploys what this file names; CI writes the image after each
+# build (scripts/set-image.mts), and reverting that commit rolls the zone back.
 zone: shell
 image:
   repository: mfe-lite-k8s/shell
