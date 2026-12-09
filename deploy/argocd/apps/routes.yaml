@@ -1,6 +1,7 @@
-# The HTTPRoutes generated from routes.json. Argo CD reports a route Degraded while the Service it points to is
-# missing, so the routes come last (wave 2), after the zones that serve them; in the platform app they would hold
-# back the zones forever. Until this app syncs, the gateway answers 404 rather than sending traffic to empty zones.
+# The HTTPRoutes generated from routes.json, and the policies attached to them. Argo CD reports a route Degraded
+# while the Service it points to is missing, and a policy Progressing until its route exists, so they come last
+# (wave 2), after the zones that serve them; in the platform app they would hold back the zones forever. Until this
+# app syncs, the gateway answers 404 rather than sending traffic to empty zones.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -17,7 +18,7 @@ spec:
     targetRevision: main
     path: deploy/platform
     directory:
-      include: routes.yaml
+      include: "{routes.yaml,route-policies.yaml}"
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:

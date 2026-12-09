@@ -1,6 +1,7 @@
 # Shared by every zone: the namespaces, the Gateway, the static files' service account and prune job, and from the
 # kind environment the EnvoyProxy and the object store. Wave 0, so the namespaces, their Pod Security labels and the
-# store exist before any zone is synced and uploads its files. The routes are a separate app (routes.yaml).
+# store exist before any zone is synced and uploads its files. The routes and their policies are a separate app
+# (routes.yaml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -17,7 +18,7 @@ spec:
       targetRevision: main
       path: deploy/platform
       directory:
-        exclude: routes.yaml
+        exclude: "{routes.yaml,route-policies.yaml}"
     - repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
       targetRevision: main
       path: deploy/envs/kind

@@ -1,0 +1,20 @@
+# Policies attached to the generated routes, synced with them by the routes app (deploy/argocd/apps/routes.yaml).
+# Argo CD reports a policy Progressing until Envoy Gateway gives it a status, which needs the route it targets: in the
+# platform app, which syncs before the routes, a policy would hold back everything after it.
+#
+# The store sends files as they are; Next.js would have compressed them. Envoy compresses them on the way out, Brotli
+# when the browser accepts it, else gzip. (Envoy Gateway 1.10 accepts the newer "compressor" field without applying
+# it, so this uses "compression".) A CDN in front of a cloud bucket does the same.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: static-files
+  namespace: mfe-static
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: static-files
+  compression:
+    - type: Brotli
+    - type: Gzip
