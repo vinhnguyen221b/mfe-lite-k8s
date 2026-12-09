@@ -579,6 +579,9 @@ export const DOCS: Doc[] = [
       {
         list: [
           "With the files in the store, the same rollout under about 2,200 requests a second answered all 172,798 static-file requests with 200, and every file of the previous release still answered 200 afterwards.",
+          "This article arrived as a pull request. CI built the blog, tagged the shell's image from main and labelled the pull request; 80 seconds later its preview was running, and the article answered on `pr-1.localhost` but not on `localhost`.",
+          "Merging it deleted the preview and shipped the blog in about three minutes, under five minutes of load at about 2,200 requests a second: 584,595 static-file requests, none failed.",
+          "A tab opened before that rollout loaded the next page in full when a link was clicked after it: Next.js saw a server of another build and did not mix releases. Within one release, links stayed client-side.",
           "Compressed, the 22 files the pages name weigh 532 kB with Brotli and 580 kB with gzip, against 1.46 MB without.",
         ],
       },

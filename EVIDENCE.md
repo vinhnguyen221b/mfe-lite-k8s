@@ -2,6 +2,94 @@
 
 Recorded checks, newest first. Each section says how it was run and what came out.
 
+## P4: static files and previews (2026-12-09)
+
+Setup: the kind cluster of P3 (Envoy Gateway v1.10.0, Argo CD v3.6.4). Object store: SeaweedFS 4.57 (`weed server`,
+one pod, a 1 GiB volume), S3 API only, anonymous read on bucket `static`, a key for the uploader that `up.sh` generates.
+Uploads and pruning with rclone 1.76.0. MinIO, the usual choice here, was not used: its community edition is archived.
+Load from this Mac with `scripts/load.mts --static`, which also fetches every static file each page and the federated
+manifest name. Times are UTC.
+
+### Version skew before the fix
+
+Releases: A, the blog CI built at 84ce48e; B, the same blog with one visible change on the post page, built locally.
+Every static file was served by the zone's pods. Load: 8 clients for 90 s; `kubectl set image` on the blog after 15 s.
+
+| Rollout | Requests | Pages and fragment | Static files | Rollout window |
+|---|---|---|---|---|
+| B to A | 170,268 (1,891/s) | all 200 | 147,381 × 200, 187 × 404 between 16.6 s and 22.5 s | 03:21:55 to 03:22:03 |
+| A to B | 167,921 (1,865/s) | all 200 | 194 × 404 between 16.9 s and 22.8 s | 03:23:43 to 03:23:51 |
+
+- No `/horizontal` response used the fragment's fallback.
+- `scripts/skew.mts`, run after each rollout on the 22 files the previous release's pages named: 19 still 200, 3 gone
+  (404): one Next.js chunk, the federated remote's entry and its exposed module, the files whose content changed.
+
+### With the files in object storage
+
+- The routes: one HTTPRoute `static-files` in `mfe-static`, a `PathPrefix` rule per static prefix in `routes.json`,
+  each rewritten to `/static<prefix>` on Service `object-store`. Longest prefix wins, so `/_zones/blog/_next/static`
+  goes to the store while the rest of `/_zones/blog` stays with the blog.
+- Upload Jobs (PreSync hooks of each zone's release): blog A 13 s for 27 files, blog B 5 s, shell 3 s, on a warm node;
+  30 s each on a new cluster, image pulls included. Each Job also writes its list of files to `static-releases`.
+- Files from the store answer `Server: SeaweedFS 30GB 4.57`, `Cache-Control: public, max-age=31536000, immutable`.
+- The same B to A rollout under load, now through the store: 199,380 requests in 90 s (2,215/s), 172,798 static files,
+  all 200, no failure, no fallback; rollout 03:29:17 to 03:29:25. Afterwards all 22 files of release B: 200.
+- Compression by Envoy (BackendTrafficPolicy on the static route), the 22 files of release B: 531,620 bytes with
+  Brotli, 579,799 with gzip, 1,464,976 without.
+
+### A preview by hand
+
+- A preview made by hand from the same templates (namespace `pr-0`, chart `deploy/charts/preview` and both zones with
+  `deploy/envs/preview`): both routes `Accepted` for host `pr-0.localhost` only. `pnpm smoke` against
+  `http://pr-0.localhost:8081`: 20 of 20, and against `localhost:8081` still 20 of 20. With release B in the preview's
+  blog, `/blog/hello-world` showed B's change on `pr-0.localhost` and not on `localhost`.
+- curl and Node's `fetch` resolve `pr-0.localhost` to the loopback address with no DNS entry.
+
+### Through CI: a preview, then the merge
+
+The change: pull request #1, a docs article with a client component (`/docs/static-files`), on the cluster made from
+nothing by `up.sh` (with the fix below).
+
+| Step | Time |
+|---|---|
+| Pull request opened; CI run 48224214965: check 28 s, blog images 47 s and 72 s, publish both zones, label | 03:52:58 to 03:55:11 |
+| ApplicationSet creates `pr-1-base`, `pr-1-shell`, `pr-1-blog`; all `Synced` and `Healthy` | 03:56:26, 03:56:31 |
+| `main` fast-forwarded to the pull request's head; GitHub marks it merged | 03:56:59 |
+| CI run 48224722079: check 38 s, blog images 54 s and 67 s, publish, deploy; bot commit `deploy(kind): blog at 793e873` | 03:57:01 to 03:59:12 |
+| Blog upload Job (28 files) | 03:59:49 to 03:59:52 |
+| Blog Deployment changed; rolled out | 03:59:59; 04:00:05 |
+
+- The preview's pods ran `blog:793e873…` and `shell:793e873…`. The shell's tag was made from main's image: its
+  `/healthz` reported version 0f35d23. `/docs/static-files` answered 200 on `pr-1.localhost` and 404 on `localhost`;
+  `pnpm smoke` against the preview: 20 of 20. In a browser on `http://pr-1.localhost:8081/docs/static-files`, the
+  article's table showed all eight files it asked for answered by the zone itself.
+- When checked at 04:00:05, the three Applications and namespace `pr-1` were gone.
+- Load from 03:59:16 for 300 s, 8 clients: 668,419 requests (2,228/s), pages and fragment all 200, 584,595 static
+  files all 200, no fallback, no failure. This release changed none of the 23 files the measured pages name, so the
+  run shows a clean rollout through the store, not skew; the A/B runs above show skew.
+- The shell did not roll: one ReplicaSet, revision 1.
+- After the rollout: `/docs/static-files` 200 on `localhost`, `pnpm smoke` 20 of 20, the 23 files saved before all 200.
+- A browser tab opened `/blog` at 03:53:34, before the rollout. At 04:00:13, after it, a click on a post (a
+  client-side link) started a new document load (`performance.timeOrigin` 04:00:13.8; a variable set on the old page
+  was gone), with no failed request and no console error. Next.js saw a server of another build and loaded the page in
+  full. Then, within the new release, a click back to `/blog` kept the variable: a client-side navigation.
+- The prune job, run by hand: "kept 3 release lists naming 55 files; deleted up to 0 unused files and 0 old lists".
+
+### Findings
+
+- Argo CD reports an Envoy Gateway `BackendTrafficPolicy` as `Progressing` ("Waiting for BackendTrafficPolicy status")
+  until the route it targets exists. In the `platform` app (wave 0) it waited on a route of the `routes` app (wave 2):
+  the first `up.sh` with P4 timed out after 6:54. Moved in d010a5e to `deploy/platform/route-policies.yaml`, synced by
+  the `routes` app. On the cluster already stuck, the root app's running sync had to be terminated to pick that up.
+- Envoy Gateway v1.10.0 accepts a BackendTrafficPolicy's `compressor` field and applies nothing: responses stayed
+  uncompressed. The older `compression` field works, with a status warning that it goes away in v1.11.
+- `rclone copy --files-from` ignores every other filter, `--min-age` included, so a prune built on it would delete
+  files younger than the grace period. The prune job uses `--filter-from` with escaped, anchored rules instead.
+- SeaweedFS answers a request for a "directory" such as `/_next/static/` with 200 and an empty
+  `application/x-directory` body, where the pods answered 404. Nothing links there.
+- An ApplicationSet pull request generator works without a token on a public repository; GitHub allows 60 anonymous
+  requests an hour per address, and polling every 2 minutes uses 30.
+
 ## P3: CI/CD and GitOps (2026-12-08)
 
 Setup: GitHub Actions on GitHub-hosted runners (`ubuntu-24.04` for amd64, `ubuntu-24.04-arm` for arm64), every action

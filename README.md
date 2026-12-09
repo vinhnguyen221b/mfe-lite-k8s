@@ -5,9 +5,10 @@ composed by path (vertical) and on one page (horizontal). It is a port of [MFE L
 which ran on Vercel Microfrontends and `remote-components`. This version drops both, so it can run in containers on
 Kubernetes, on AWS, Azure or anywhere else.
 
-**Status: P3, CI/CD and GitOps.** The site runs with Node, as containers under Docker Compose, or on a local kind
-cluster behind Envoy Gateway, where Argo CD deploys the images GitHub Actions built for the zones each commit changed.
-A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
+**Status: P4, static files and previews.** The site runs with Node, as containers under Docker Compose, or on a local
+kind cluster behind Envoy Gateway, where Argo CD deploys the images GitHub Actions built for the zones each commit
+changed. Every release's static files stay in object storage, so a deploy never breaks a page that is already open,
+and each labelled pull request runs as a preview of its own. A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
 
 | Piece | Package | Role |
 |---|---|---|
@@ -17,8 +18,8 @@ A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in
 | `packages/ui` | `@mfe-lite/ui` | Shared header, `ZoneLink`, badges, the likes context |
 | `compose.yaml` | | The gateway and both zones as containers |
 | `deploy/` | | One Helm chart for every zone, the Gateway and its generated routes, per-environment values, the Argo CD apps, the kind cluster |
-| `.github/workflows/ci.yaml` | | Checks every change; on `main`, builds the affected zones, publishes their images and commits the new tags |
-| `scripts/` | | `smoke.mts` (routing and page checks) and `load.mts` (traffic during a change), for any of the above; `affected-zones.mts` and `set-image.mts`, used by CI |
+| `.github/workflows/ci.yaml` | | Checks every change; on `main`, builds the affected zones, publishes their images and commits the new tags; for a pull request, publishes the images its preview runs |
+| `scripts/` | | `smoke.mts` (routing and page checks), `load.mts` (traffic during a change) and `skew.mts` (do the files open pages use survive a deploy?), for any of the above; `affected-zones.mts` and `set-image.mts`, used by CI |
 
 ## What replaced what
 
@@ -32,6 +33,8 @@ A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in
 | Platform variables such as `VERCEL_PROJECT_PRODUCTION_URL` | Our own settings: `BLOG_INTERNAL_URL`, `ZONE_<NAME>_URL` |
 | Vercel builds each project and runs it for us | One image per zone, built from that zone's own `Dockerfile`, plus one for the gateway |
 | A deployment per project on every push, instant rollback | CI builds only the zones a commit changes; Argo CD deploys what `deploy/envs` names; a revert rolls back |
+| Skew protection: an open page keeps getting its own deployment's files | Every release's hashed static files in object storage, served by the gateway |
+| A preview deployment for every branch | A preview per labelled pull request, at `http://pr-<number>.localhost:8081` on kind |
 
 ## Run it
 
@@ -68,16 +71,18 @@ Open http://localhost:8080. See [Containers](#containers) for what is in the ima
 On a local Kubernetes cluster, with Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm:
 
 ```bash
-deploy/kind/up.sh     # cluster, Envoy Gateway, Argo CD, which deploys both zones; then open http://localhost:8081
+deploy/kind/up.sh     # cluster, Envoy Gateway, Argo CD, which deploys the store and both zones; then open http://localhost:8081
 pnpm smoke http://localhost:8081
 deploy/kind/down.sh
 ```
 
 The cluster runs what `main` names in `deploy/envs/kind`: the public images CI published, pulled from GitHub's
 container registry. A change reaches it by a commit, not from your working tree; Compose is the way to run uncommitted
-code in containers. A fork points `repoURL` in `deploy/argocd` at itself.
+code in containers. A fork points `repoURL` in `deploy/argocd` at itself. While the cluster runs, every open pull request
+labelled `preview` runs too, at `http://pr-<number>.localhost:8081`.
 
-See [Kubernetes](#kubernetes) for how it is put together and [Shipping a zone](#shipping-a-zone) for the pipeline.
+See [Kubernetes](#kubernetes) for how it is put together, [Shipping a zone](#shipping-a-zone) for the pipeline and
+[Static files and previews](#static-files-and-previews) for deploys that keep open pages working.
 
 `pnpm test` runs the routing contract and shared-likes tests; `pnpm typecheck` and `pnpm build` cover the rest.
 
@@ -192,7 +197,7 @@ flowchart LR
   Rolling updates add a pod before removing one; probes call `/healthz`; a pod keeps serving for 5 s after it is told
   to stop, so the gateway drops it first.
 - **Namespaces and policies.** Each zone has a namespace that enforces the `restricted` Pod Security Standard, and only
-  namespaces labelled `mfe-lite/zone` may attach routes to the Gateway. Only Envoy reaches a zone's pods; the blog also
+  namespaces labelled `mfe-lite/routes` may attach routes to the Gateway. Only Envoy reaches a zone's pods; the blog also
   admits `mfe-shell`, whose server fetches the fragment.
 - **Per environment.** The chart, the routes and the Gateway are the same everywhere. An environment brings its values
   files and an `EnvoyProxy` saying how Envoy is exposed: on kind, NodePort 30080, published on localhost:8081.
@@ -240,6 +245,53 @@ On kind (details in [EVIDENCE.md](EVIDENCE.md)):
 - Reverting the deploy commit under about 1,700 requests a second: no failed request, no CI run, and Kubernetes reused
   the blog's previous ReplicaSet. Two `/horizontal` responses used the fragment's fallback.
 
+## Static files and previews
+
+```mermaid
+flowchart LR
+  B[Browser] -->|:8081| E[Envoy]
+  E -->|"/_next/static, /_zones/blog/_next/static,<br/>/_remotes/blog/static"| O["object store<br/>mfe-static"]
+  E -->|everything else| Z["zone pods"]
+  J["upload Job<br/>before a zone's pods change"] -->|"the new image's files"| O
+```
+
+- **Every release's files stay.** Each zone names its static prefixes in `routes.json`; every file under them has a
+  content hash in its name. Before Argo CD changes a zone's pods, a PreSync Job
+  (`deploy/charts/mfe-app/templates/static-files-job.yaml`) copies those directories out of the new image and uploads
+  them with rclone, next to what is there, as `public, max-age=31536000, immutable`, and records the release's list of
+  files.
+- **The gateway serves them.** `pnpm routes:k8s` also writes the HTTPRoute `static-files`, one rule per static prefix,
+  to the store. The longest prefix wins, so the store answers `/_zones/blog/_next/static/…` and the blog the rest of
+  `/_zones/blog`. Envoy compresses the store's files (`deploy/platform/route-policies.yaml`). `mf-manifest.json` has no
+  hash and stays with the zone; the remote entries it named before stay in the store.
+- **Pruning.** A daily CronJob (`deploy/platform/static-files.yaml`) deletes files no kept release names. It keeps the
+  newest three releases of each zone and every release of the last seven days, and never touches a file uploaded in the
+  last day.
+- **The store.** On kind, SeaweedFS in the cluster (`deploy/envs/kind/object-store.yaml`), with a key `up.sh`
+  generates. A cloud would use S3 or Azure Blob Storage and give the upload Job its rights by workload identity.
+- **A new release in an open page.** When a client-side navigation reaches a server of another build, Next.js loads
+  that page in full rather than mixing releases. Files the old page still asks for meanwhile come from the store.
+- **Previews.** For a pull request from a branch of this repository, CI pushes an image of every zone tagged with the
+  head commit (built if the pull request changes the zone, else tagged from the image `main` runs) and labels the pull
+  request `preview`. The ApplicationSet in `deploy/argocd/apps/previews.yaml` asks GitHub every two minutes, without a
+  token, for open pull requests with that label, and runs each in namespace `pr-<number>`: `deploy/charts/preview` (the
+  namespace, and routes generated from `routes.json` for host `pr-<number>.localhost` only) and each zone with
+  `deploy/envs/preview` on top of its kind values. A preview serves its own static files and uploads nothing. Closing
+  or merging the pull request deletes it.
+
+On kind (details in [EVIDENCE.md](EVIDENCE.md)):
+
+- Before: rolling the blog under about 1,900 requests a second failed about 190 static-file requests per rollout, and
+  afterwards 3 of the 22 files the previous release's pages named were gone.
+- With the store: the same rollout under about 2,200 requests a second answered all 172,798 static-file requests with
+  200, and every file of the previous release still answered.
+- A pull request that added a docs article ran as a preview 80 seconds after CI labelled it, with the blog built and
+  the shell's image tagged from `main`. The article answered on `pr-1.localhost` and not on `localhost`.
+  Merging it deleted the preview's namespace and shipped the blog in about three minutes, under five minutes of load
+  at about 2,200 requests a second: 584,595 static files, no failure.
+- A page opened before that rollout loaded the next page in full when a link was clicked after it; within one release,
+  links stayed client-side.
+
 ## Roadmap
 
 | Phase | Scope |
@@ -248,7 +300,7 @@ On kind (details in [EVIDENCE.md](EVIDENCE.md)):
 | **P1** (done) | Docker: one image per zone (`output: "standalone"`) and one for the gateway, Compose with health checks and a read-only filesystem |
 | **P2** (done) | Kubernetes on kind: one Helm chart for every zone, Envoy Gateway with routes generated from `routes.json`, network policies |
 | **P3** (done) | CI/CD and GitOps: GitHub Actions builds only the affected zones for amd64 and arm64 and commits their tags; Argo CD deploys each zone on its own; a revert rolls back |
-| P4 | Static files on object storage so a deploy keeps the previous release's files; per-PR previews |
+| **P4** (done) | Static files in object storage, so a deploy keeps every recent release's files; a preview per pull request |
 | P5 | AWS (EKS) and Azure (AKS) with OpenTofu; only the infrastructure layer differs |
 | P6 | Observability and docs |
 
