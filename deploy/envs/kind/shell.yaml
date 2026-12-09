@@ -3,7 +3,7 @@
 zone: shell
 image:
   repository: ghcr.io/vinhnguyen221b/mfe-lite-k8s/shell
-  tag: 60c6f6ddfe7aa7fbe987c8eb7ff61f37a822e878
+  tag: 0f35d2385c70753b7b3c152c176e56fe4cadf26c
 containerPort: 3000
 env:
   # Server-side fetch of the blog's fragment, inside the cluster, not through the gateway.
