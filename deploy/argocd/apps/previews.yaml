@@ -1,0 +1,82 @@
+# One preview per pull request labelled "preview", at http://pr-<number>.localhost:8081. CI adds the label once the
+# images for the pull request's head commit are in the registry, and only for branches of this repository: a fork's
+# pull request gets no images, and a label added by hand would run its chart in this cluster, so leave those alone.
+#
+# Each preview is three Applications in namespace pr-<number>, all at the pull request's head commit: "base" (the
+# namespace and the routes for the preview's hostname, chart deploy/charts/preview) and one release of the zone chart
+# per zone, with deploy/envs/preview on top of the zone's kind values. Every zone gets an image tagged with the head
+# commit: CI builds the zones the pull request changes and tags the others' images from main. A new commit moves
+# the preview to it; merging or closing the pull request deletes the Applications, and with "base" the namespace.
+#
+# GitHub is asked every two minutes, without a token: 30 of the 60 requests an hour GitHub allows an address.
+# Wave 3: after the main site.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: previews
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - matrix:
+        generators:
+          - pullRequest:
+              github:
+                owner: vinhnguyen221b
+                repo: mfe-lite-k8s
+                labels: [preview]
+              requeueAfterSeconds: 120
+          - list:
+              elements:
+                - part: base
+                - part: shell
+                - part: blog
+  template:
+    metadata:
+      name: "pr-{{ .number }}-{{ .part }}"
+      labels:
+        mfe-lite/preview: "pr-{{ .number }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/vinhnguyen221b/mfe-lite-k8s.git
+        targetRevision: "{{ .head_sha }}"
+        path: deploy/charts/mfe-app
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "pr-{{ .number }}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        # A zone may be synced before "base" has made the namespace; it is tried again.
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 2m
+  templatePatch: |
+    spec:
+      source:
+        {{- if eq .part "base" }}
+        path: deploy/charts/preview
+        helm:
+          valuesObject:
+            hostname: pr-{{ .number }}.localhost
+        {{- else }}
+        helm:
+          releaseName: {{ .part }}
+          valueFiles:
+            - ../../envs/kind/{{ .part }}.yaml
+            - ../../envs/preview/zones.yaml
+            - ../../envs/preview/{{ .part }}.yaml
+          parameters:
+            - name: image.tag
+              value: "{{ .head_sha }}"
+        {{- end }}

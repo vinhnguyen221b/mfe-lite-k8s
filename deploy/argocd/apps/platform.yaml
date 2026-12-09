@@ -1,5 +1,6 @@
-# Shared by every zone: the namespaces, the Gateway and the kind-only EnvoyProxy. Wave 0, so the namespaces and
-# their Pod Security labels exist before any zone is synced. The routes are a separate app (routes.yaml).
+# Shared by every zone: the namespaces, the Gateway, the static files' service account and prune job, and from the
+# kind environment the EnvoyProxy and the object store. Wave 0, so the namespaces, their Pod Security labels and the
+# store exist before any zone is synced and uploads its files. The routes are a separate app (routes.yaml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -21,7 +22,7 @@ spec:
       targetRevision: main
       path: deploy/envs/kind
       directory:
-        include: envoy-proxy.yaml
+        include: "{envoy-proxy.yaml,object-store.yaml}"
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:

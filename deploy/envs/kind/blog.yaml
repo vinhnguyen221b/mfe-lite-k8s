@@ -8,3 +8,11 @@ containerPort: 3001
 networkPolicy:
   # The shell's server fetches /fragments/latest-posts directly.
   allowFromNamespaces: [mfe-shell]
+staticFiles:
+  # Before each rollout, add this image's static files to object storage (one entry per static prefix in routes.json).
+  upload: true
+  paths:
+    - from: /app/apps/blog/.next/static
+      to: _zones/blog/_next/static
+    - from: /app/apps/blog/public/_remotes/blog/static
+      to: _remotes/blog/static

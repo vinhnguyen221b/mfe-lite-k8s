@@ -1,0 +1,3 @@
+# The blog of a preview needs nothing beyond deploy/envs/preview/zones.yaml. Every zone has a file here, so the
+# previews ApplicationSet can name one per zone.
+{}

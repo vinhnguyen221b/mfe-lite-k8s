@@ -8,3 +8,9 @@ containerPort: 3000
 env:
   # Server-side fetch of the blog's fragment, inside the cluster, not through the gateway.
   BLOG_INTERNAL_URL: http://blog.mfe-blog.svc.cluster.local
+staticFiles:
+  # Before each rollout, add this image's static files to object storage (one entry per static prefix in routes.json).
+  upload: true
+  paths:
+    - from: /app/apps/shell/.next/static
+      to: _next/static

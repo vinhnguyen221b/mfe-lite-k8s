@@ -1,11 +1,10 @@
 # Argo CD on the local cluster (chart argo-cd, installed by deploy/kind/up.sh). One replica of each part; no single
-# sign-on, notifications or ApplicationSets, which this demo does not use.
+# sign-on or notifications, which this demo does not use. The ApplicationSet controller makes the pull request
+# previews (deploy/argocd/apps/previews.yaml).
 dex:
   enabled: false
 notifications:
   enabled: false
-applicationSet:
-  replicas: 0
 configs:
   params:
     # The UI is reached through kubectl port-forward on localhost, so the server speaks plain HTTP.

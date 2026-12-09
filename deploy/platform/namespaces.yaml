@@ -1,11 +1,11 @@
 # One namespace per zone, so each team's pods, Service, HTTPRoute and policies live apart. Pods there must meet the
-# "restricted" Pod Security Standard. The label lets those namespaces attach routes to the shared Gateway.
+# "restricted" Pod Security Standard. The mfe-lite/routes label lets a namespace attach routes to the shared Gateway.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: mfe-shell
   labels:
-    mfe-lite/zone: "true"
+    mfe-lite/routes: "true"
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
 ---
@@ -14,7 +14,18 @@ kind: Namespace
 metadata:
   name: mfe-blog
   labels:
-    mfe-lite/zone: "true"
+    mfe-lite/routes: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Static files: the route that sends static prefixes to object storage, the Jobs that upload and prune them, and the
+# storage client's settings. On kind the store itself runs here too (deploy/envs/kind/object-store.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mfe-static
+  labels:
+    mfe-lite/routes: "true"
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
 ---

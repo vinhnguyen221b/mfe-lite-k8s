@@ -1,0 +1,116 @@
+{{- define "mfe-app.staticFilesContainer" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: ["ALL"]
+{{- end -}}
+{{- if .Values.staticFiles.upload }}
+{{- if not .Values.staticFiles.paths }}{{ fail "values: staticFiles.paths is required when staticFiles.upload is on" }}{{ end }}
+# Adds this release's static files to object storage before its pods start (see staticFiles in values.yaml).
+# Files are named by a hash of their content: writing one that is already there writes the same bytes again, which
+# also marks it as recently used, and nothing is ever deleted here. Last, the Job records which files this release
+# serves; the prune job (deploy/platform/static-files.yaml) keeps those. If the Job fails, the sync stops there and
+# the running pods stay as they are.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: static-files-{{ include "mfe-app.zone" . }}
+  namespace: {{ .Values.staticFiles.namespace }}
+  labels:
+    {{- include "mfe-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: static-files
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: mfe-lite
+        app.kubernetes.io/component: static-files
+        mfe-lite/zone: {{ include "mfe-app.zone" . }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.staticFiles.serviceAccountName }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The zone's own image: copy its static files into the layout of the URLs that serve them.
+        - name: files
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              {{- range .Values.staticFiles.paths }}
+              mkdir -p "/files/{{ .to }}"
+              cp -R "{{ .from }}/." "/files/{{ .to }}/"
+              {{- end }}
+          securityContext:
+            {{- include "mfe-app.staticFilesContainer" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: files
+              mountPath: /files
+      containers:
+        - name: upload
+          image: {{ .Values.staticFiles.uploaderImage }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              cd /files
+              rclone copy . "store:$STATIC_BUCKET" --no-check-dest --stats-one-line --stats-log-level NOTICE \
+                --header-upload "Cache-Control: public, max-age=31536000, immutable"
+              find . -type f | sed 's|^\./||' | sort > /tmp/files.txt
+              list="$ZONE/$(date -u +%Y%m%dT%H%M%SZ)-$RELEASE.txt"
+              rclone copyto /tmp/files.txt "store:$RELEASES_BUCKET/$list"
+              echo "$ZONE at $RELEASE serves $(wc -l < /tmp/files.txt) static files, recorded in $RELEASES_BUCKET/$list"
+          env:
+            - name: ZONE
+              value: {{ include "mfe-app.zone" . }}
+            - name: RELEASE
+              value: {{ .Values.image.tag | quote }}
+            - name: HOME
+              value: /tmp
+          envFrom:
+            - configMapRef:
+                name: object-store-client
+            - secretRef:
+                name: object-store-uploader
+                optional: true
+          securityContext:
+            {{- include "mfe-app.staticFilesContainer" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: files
+              mountPath: /files
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: files
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

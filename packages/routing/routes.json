@@ -2,11 +2,13 @@
   "defaultZone": "shell",
   "zones": {
     "shell": {
-      "local": 3000
+      "local": 3000,
+      "staticPrefixes": ["/_next/static"]
     },
     "blog": {
       "local": 3001,
-      "pathPrefixes": ["/blog", "/docs", "/fragments", "/_zones/blog", "/_remotes/blog"]
+      "pathPrefixes": ["/blog", "/docs", "/fragments", "/_zones/blog", "/_remotes/blog"],
+      "staticPrefixes": ["/_zones/blog/_next/static", "/_remotes/blog/static"]
     }
   }
 }

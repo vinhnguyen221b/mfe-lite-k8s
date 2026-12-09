@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The whole site on a local Kubernetes cluster, deployed by Argo CD from this repository's main branch:
 #   deploy/kind/up.sh   then open http://localhost:8081
-# Needs Docker, kind, kubectl and helm. Safe to run again: every step updates what is already there.
+# Needs Docker, kind, kubectl, helm and openssl. Safe to run again: every step updates what is already there.
 # This script installs what the cluster needs before anything can be deployed (the gateway controller, metrics,
-# Argo CD) and hands over: from then on Argo CD applies deploy/platform and one Helm release per zone, using the
-# images CI built and named in deploy/envs/kind. deploy/kind/down.sh deletes the cluster.
+# Argo CD, a key for the object store) and hands over: from then on Argo CD applies deploy/platform and one Helm
+# release per zone, using the images CI built and named in deploy/envs/kind, and one preview per labelled pull
+# request. deploy/kind/down.sh deletes the cluster.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -28,6 +29,23 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version "$ARGO_CD_CHART_VERSION" --namespace argocd --create-namespace \
   --values deploy/kind/argocd-values.yaml --wait
 
+echo "== a key for the in-cluster object store, made here once so it is never in Git"
+# The store (deploy/envs/kind/object-store.yaml) reads its identities from object-store-config; the upload and prune
+# jobs read the same key from object-store-uploader. A cloud environment uses workload identity instead.
+kubectl create namespace mfe-static --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+if ! kubectl get secret object-store-config --namespace mfe-static >/dev/null 2>&1; then
+  key="kind-$(openssl rand -hex 8)"
+  secret="$(openssl rand -hex 24)"
+  identities='{"identities": [
+    {"name": "anonymous", "actions": ["Read:static"]},
+    {"name": "uploader", "credentials": [{"accessKey": "'"$key"'", "secretKey": "'"$secret"'"}],
+     "actions": ["Admin:static", "Admin:static-releases"]}]}'
+  kubectl create secret generic object-store-uploader --namespace mfe-static --dry-run=client -o yaml \
+    --from-literal=RCLONE_CONFIG_STORE_ACCESS_KEY_ID="$key" \
+    --from-literal=RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY="$secret" | kubectl apply -f - >/dev/null
+  kubectl create secret generic object-store-config --namespace mfe-static --from-literal=s3.json="$identities"
+fi
+
 echo "== hand over to Argo CD: the root app creates the platform app, then the zones, then the routes"
 kubectl apply -f deploy/argocd/root.yaml
 for app in platform blog shell routes; do
@@ -43,6 +61,7 @@ kubectl wait --namespace mfe-gateway --for=condition=Programmed gateway/mfe-lite
 kubectl wait --namespace envoy-gateway-system --for=condition=Available deployment \
   --selector gateway.envoyproxy.io/owning-gateway-name=mfe-lite --timeout=120s
 echo "ready: http://localhost:8081"
+echo "A pull request labelled \"preview\" (CI adds it) runs at http://pr-<number>.localhost:8081 within a few minutes."
 echo "Argo CD UI: kubectl port-forward --namespace argocd service/argocd-server 8082:80, then http://localhost:8082"
 echo "  user admin, password: kubectl get secret argocd-initial-admin-secret --namespace argocd \\"
 echo "    -o jsonpath='{.data.password}' | base64 --decode"

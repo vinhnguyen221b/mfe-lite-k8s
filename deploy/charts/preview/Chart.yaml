@@ -1,0 +1,7 @@
+apiVersion: v2
+name: preview
+description: >-
+  What a pull request's preview needs besides its zones: its namespace and the zone routes for its hostname. The
+  zones are the mfe-app chart, one release each, in the same namespace (deploy/argocd/apps/previews.yaml).
+type: application
+version: 0.1.0

@@ -1,0 +1,133 @@
+# Static files in object storage: what every environment shares. The store, and the ConfigMap object-store-client
+# that tells rclone where it is (an rclone remote named "store", plus STATIC_BUCKET and RELEASES_BUCKET), come from
+# the environment: on kind, deploy/envs/kind/object-store.yaml.
+#
+# Each zone's upload Job (deploy/charts/mfe-app/templates/static-files-job.yaml) runs as this ServiceAccount. A cloud
+# environment gives it access to the bucket through workload identity; on kind it uses the key in the Secret
+# object-store-uploader, which deploy/kind/up.sh creates.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: static-files
+  namespace: mfe-static
+automountServiceAccountToken: false
+---
+# Uploads only ever add files, so once a day this removes the ones no recent release serves. It keeps every file named
+# in each zone's newest KEEP_RELEASES release lists or in any list younger than KEEP_FOR, and never deletes a file
+# written in the last GRACE, which also covers an upload running at the same time: an upload writes all its files
+# again before it writes its list.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: static-files-prune
+  namespace: mfe-static
+  labels:
+    app.kubernetes.io/part-of: mfe-lite
+    app.kubernetes.io/component: static-files
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/part-of: mfe-lite
+            app.kubernetes.io/component: static-files
+        spec:
+          restartPolicy: Never
+          serviceAccountName: static-files
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: prune
+              image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+              command: ["sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  export LC_ALL=C
+                  cd /tmp
+                  rclone lsf -R --files-only "store:$RELEASES_BUCKET" | sort > lists.txt
+                  if [ ! -s lists.txt ]; then echo "No release lists yet, nothing to prune."; exit 0; fi
+                  # A list is <zone>/<UTC time>-<release>.txt, so within a zone the names sort oldest first.
+                  awk -F/ -v keep="$KEEP_RELEASES" '{ n[$1]++; line[$1, n[$1]] = $0 }
+                    END { for (z in n) for (i = n[z]; i > n[z] - keep && i > 0; i--) print line[z, i] }' \
+                    lists.txt > keep.txt
+                  rclone lsf -R --files-only --max-age "$KEEP_FOR" --use-server-modtime "store:$RELEASES_BUCKET" >> keep.txt
+                  sort -u keep.txt -o keep.txt
+                  comm -23 lists.txt keep.txt > drop.txt
+                  : > wanted.txt
+                  while read -r list; do rclone cat "store:$RELEASES_BUCKET/$list" >> wanted.txt; done < keep.txt
+                  sort -u wanted.txt -o wanted.txt
+                  rclone lsf -R --files-only --min-age "$GRACE" --use-server-modtime "store:$STATIC_BUCKET" | sort > old.txt
+                  comm -23 old.txt wanted.txt > unused.txt
+                  # Ages are checked again as it deletes: a file written since the listing is younger than GRACE and
+                  # stays. Each name becomes an anchored filter rule, its glob characters escaped.
+                  if [ -s unused.txt ]; then
+                    sed -e 's/[][*?{}\\]/\\&/g' -e 's|^|+ /|' unused.txt > rules.txt
+                    echo "- **" >> rules.txt
+                    rclone delete "store:$STATIC_BUCKET" --filter-from rules.txt --min-age "$GRACE" --use-server-modtime
+                  fi
+                  if [ -s drop.txt ]; then rclone delete "store:$RELEASES_BUCKET" --files-from drop.txt; fi
+                  echo "kept $(wc -l < keep.txt) release lists naming $(wc -l < wanted.txt) files;" \
+                    "deleted up to $(wc -l < unused.txt) unused files and $(wc -l < drop.txt) old lists"
+              env:
+                - name: KEEP_RELEASES
+                  value: "3"
+                - name: KEEP_FOR
+                  value: 7d
+                - name: GRACE
+                  value: 24h
+                - name: HOME
+                  value: /tmp
+              envFrom:
+                - configMapRef:
+                    name: object-store-client
+                - secretRef:
+                    name: object-store-uploader
+                    optional: true
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+---
+# The store sends files as they are; Next.js would have compressed them. Envoy compresses them on the way out, Brotli
+# when the browser accepts it, else gzip. (Envoy Gateway 1.10 accepts the newer "compressor" field without applying
+# it, so this uses "compression".) A CDN in front of a cloud bucket does the same.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: static-files
+  namespace: mfe-static
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: static-files
+  compression:
+    - type: Brotli
+    - type: Gzip

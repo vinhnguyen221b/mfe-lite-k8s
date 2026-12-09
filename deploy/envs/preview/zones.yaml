@@ -1,0 +1,21 @@
+# A pull request's preview (deploy/argocd/apps/previews.yaml): one small copy of every zone, all in the preview's
+# namespace pr-<number>, on top of each zone's kind values. The image tag is the pull request's head commit.
+replicas: 1
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 384Mi
+# A preview serves its own static files: its route sends every path to its zones. Nothing is uploaded, so a preview
+# never adds files to the store the main site reads from.
+staticFiles:
+  upload: false
+networkPolicy:
+  # The zones of one preview share a namespace, so the shell reaches the blog without leaving it.
+  allowFromNamespaces: []
+  allowFromOwnNamespace: true

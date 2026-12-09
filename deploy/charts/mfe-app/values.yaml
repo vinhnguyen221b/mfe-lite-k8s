@@ -52,3 +52,22 @@ networkPolicy:
   gatewayNamespace: envoy-gateway-system
   # Other namespaces whose pods may call this zone directly, e.g. the shell fetching the blog's fragment.
   allowFromNamespaces: []
+  # Let every pod in this zone's own namespace call it: a preview runs all its zones in one namespace.
+  allowFromOwnNamespace: false
+
+# Static files. With upload on, a Job runs before each sync of this release (a Helm pre-install/pre-upgrade hook,
+# which Argo CD runs as a PreSync hook): it copies the zone's static files out of the image and adds them to object
+# storage, where every release's files stay. Only then do the new pods start and serve pages that name the new files,
+# while pages of the old release still find theirs. The gateway serves the static prefixes of routes.json from the
+# store (deploy/platform/routes.yaml). With upload off, the zone serves its own files: Compose and previews.
+staticFiles:
+  upload: false
+  # Directories in the image and the path they are served at, without the leading "/": one per static prefix of this
+  # zone in routes.json, e.g. {from: /app/apps/blog/.next/static, to: _zones/blog/_next/static}.
+  paths: []
+  # Where the Job runs: the namespace that holds the storage client's settings (ConfigMap object-store-client) and,
+  # where the store needs a key, the key (Secret object-store-uploader). Zone namespaces hold no storage credentials.
+  namespace: mfe-static
+  serviceAccountName: static-files
+  # rclone speaks S3, Azure Blob Storage and Google Cloud Storage; object-store-client says which one and where.
+  uploaderImage: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466

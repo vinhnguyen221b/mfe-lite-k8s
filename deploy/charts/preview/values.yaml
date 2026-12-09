@@ -1,0 +1,2 @@
+# The hostname the preview answers on, e.g. pr-12.localhost. Every other hostname keeps reaching the main site.
+hostname: ""

@@ -1,9 +1,12 @@
 # Build, publish and deploy only what a commit changes.
-#   check    typecheck, tests, the chart for every zone; which zones does the commit affect?
-#   image    build each affected zone for amd64 and arm64, each on a native runner; on main, push by digest
+#   check    typecheck, tests, the charts; which zones does the commit affect?
+#   image    build each affected zone for amd64 and arm64, each on a native runner, and push by digest
 #   publish  one tag per zone for both platforms: the commit SHA
-#   deploy   write the new tags into deploy/envs/kind/<zone>.yaml and push; Argo CD rolls out those zones
-# Rolling back is reverting a deploy commit. Commits that touch only deploy/envs or Markdown do not run this
+#   deploy   on main: write the new tags into deploy/envs/kind/<zone>.yaml and push; Argo CD rolls out those zones
+#   preview  on a pull request: label it "preview"; Argo CD runs it at http://pr-<number>.localhost:8081
+# A pull request's images are tagged with its head commit, and every zone gets that tag: the zones it changes are
+# built, the others' images are tagged from what main runs. Pull requests from forks are built but not pushed.
+# Rolling back is reverting a deploy commit. Pushes to main that touch only deploy/envs or Markdown do not run this
 # workflow, so a revert is deployed as it is and nothing is rebuilt. If a run fails, its zones are not built: run the
 # failed jobs again, or start the workflow by hand with those zones.
 name: CI
@@ -12,8 +15,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ["deploy/envs/**", "**/*.md"]
+  # Every commit of a pull request, so its preview always finds images for the commit it runs.
   pull_request:
-    paths-ignore: ["deploy/envs/**", "**/*.md"]
   workflow_dispatch:
     inputs:
       zones:
@@ -32,13 +35,21 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/${{ github.repository }}
-  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  # The commit images are built from and tagged with. For a pull request, its head commit (the one its preview runs),
+  # not the merge commit GitHub checks out to test it.
+  TAG: ${{ github.event.pull_request.head.sha || github.sha }}
+  # Push on main, and for pull requests from this repository: a fork's token cannot write packages.
+  PUBLISH: >-
+    ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
   check:
     runs-on: ubuntu-24.04
     outputs:
       zones: ${{ steps.zones.outputs.zones }}
+      publish: ${{ steps.zones.outputs.publish }}
+      main_tags: ${{ steps.zones.outputs.main_tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,13 +63,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - name: Lint and render the chart with every zone's values
+      - name: Lint and render the charts with every zone's values, and a preview's
         run: |
-          for values in deploy/envs/*/shell.yaml deploy/envs/*/blog.yaml; do
-            helm lint deploy/charts/mfe-app --strict --values "$values"
-            helm template check deploy/charts/mfe-app --values "$values" > /dev/null
+          for zone in $(jq -r '.zones | keys[]' packages/routing/routes.json); do
+            for values in "deploy/envs/kind/$zone.yaml" \
+                "deploy/envs/kind/$zone.yaml --values deploy/envs/preview/zones.yaml --values deploy/envs/preview/$zone.yaml"; do
+              # shellcheck disable=SC2086 # $values holds several --values flags
+              helm lint deploy/charts/mfe-app --strict --values $values
+              # shellcheck disable=SC2086
+              helm template check deploy/charts/mfe-app --values $values > /dev/null
+            done
           done
-      - name: Zones this commit affects
+          helm lint deploy/charts/preview --strict --set hostname=pr-1.localhost
+      - name: Zones this commit affects, and the zones to tag
         id: zones
         env:
           BASE: >-
@@ -66,10 +83,23 @@ jobs:
             || github.event_name == 'workflow_dispatch' && github.sha
             || github.event.before }}
           EXTRA: ${{ inputs.zones }}
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
         run: |
           zones=$(node scripts/affected-zones.mts "$BASE" "$EXTRA")
-          echo "zones=$zones" >> "$GITHUB_OUTPUT"
-          echo "Zones to build: $zones" >> "$GITHUB_STEP_SUMMARY"
+          all=$(jq -c '.zones | keys_unsorted' packages/routing/routes.json)
+          # A preview needs every zone at its commit; main only needs what changed.
+          if [ "$PUBLISH" != true ]; then publish='[]'; elif [ "$PULL_REQUEST" = true ]; then publish=$all; else publish=$zones; fi
+          # What main runs now, per zone: the image a pull request's preview uses for a zone it does not change.
+          main_tags=$(for zone in $(jq -r '.[]' <<< "$all"); do
+            jq -cn --arg zone "$zone" --arg tag "$(git show "origin/main:deploy/envs/kind/$zone.yaml" | sed -n 's/^  tag: *//p')" \
+              '{($zone): $tag}'
+          done | jq -cs add)
+          {
+            echo "zones=$zones"
+            echo "publish=$publish"
+            echo "main_tags=$main_tags"
+          } >> "$GITHUB_OUTPUT"
+          echo "Zones to build: $zones. Zones to tag with $TAG: $publish" >> "$GITHUB_STEP_SUMMARY"
 
   image:
     needs: check
@@ -85,6 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: env.PUBLISH == 'true'
@@ -99,7 +130,7 @@ jobs:
           context: .
           file: apps/${{ matrix.zone }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          build-args: APP_VERSION=${{ github.sha }}
+          build-args: APP_VERSION=${{ env.TAG }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ matrix.zone }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
           cache-from: type=gha,scope=${{ matrix.zone }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.zone }}-${{ matrix.arch }}
@@ -120,16 +151,20 @@ jobs:
 
   publish:
     needs: [check, image]
-    if: needs.check.outputs.zones != '[]' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Also when the image job had nothing to build: a preview may need tags only.
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.image.result != 'failure'
+      && needs.check.outputs.publish != '[]'
     strategy:
       matrix:
-        zone: ${{ fromJSON(needs.check.outputs.zones) }}
+        zone: ${{ fromJSON(needs.check.outputs.publish) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: contains(fromJSON(needs.check.outputs.zones), matrix.zone)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-${{ matrix.zone }}-*
           path: ${{ runner.temp }}/digests
@@ -141,18 +176,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Tag both platforms with the commit
-        working-directory: ${{ runner.temp }}/digests
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ matrix.zone }}
+          BUILT: ${{ contains(fromJSON(needs.check.outputs.zones), matrix.zone) }}
+          MAIN_TAG: ${{ fromJSON(needs.check.outputs.main_tags)[matrix.zone] }}
         run: |
           sources=()
-          for digest in *; do sources+=("$IMAGE@sha256:$digest"); done
-          docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
+          if [ "$BUILT" = true ]; then
+            for digest in "$RUNNER_TEMP"/digests/*; do sources+=("$IMAGE@sha256:${digest##*/}"); done
+          else
+            # Not changed by this pull request: its preview runs the image main runs.
+            sources=("$IMAGE:$MAIN_TAG")
+          fi
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
 
   deploy:
     needs: [check, publish]
-    if: needs.check.outputs.zones != '[]' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.check.outputs.zones != '[]'
+      && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -173,15 +216,34 @@ jobs:
             git fetch --quiet origin main
             git reset --quiet --hard origin/main
             for zone in $(jq -r '.[]' <<< "$ZONES"); do
-              node scripts/set-image.mts kind "$zone" "$REGISTRY/$zone" "$GITHUB_SHA"
+              node scripts/set-image.mts kind "$zone" "$REGISTRY/$zone" "$TAG"
             done
             git add deploy/envs
             if git diff --cached --quiet; then
               echo "Nothing to deploy: every zone already names this commit or a later one."
               exit 0
             fi
-            git commit --quiet --message "deploy(kind): $(jq -r 'join(", ")' <<< "$ZONES") at ${GITHUB_SHA::7}"
+            git commit --quiet --message "deploy(kind): $(jq -r 'join(", ")' <<< "$ZONES") at ${TAG::7}"
             git push origin HEAD:main && exit 0
             sleep $((attempt * 3))
           done
           exit 1
+
+  preview:
+    needs: [check, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Label the pull request, now that every zone has an image for its head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh label create preview --repo "$GITHUB_REPOSITORY" --force --color 1d76db \
+            --description "Argo CD runs a preview of this pull request (deploy/argocd/apps/previews.yaml)"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" -f "labels[]=preview" > /dev/null
+          echo "Preview: http://pr-$NUMBER.localhost:8081 on a cluster made by deploy/kind/up.sh" >> "$GITHUB_STEP_SUMMARY"

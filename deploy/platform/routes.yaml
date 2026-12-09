@@ -51,3 +51,55 @@ spec:
       backendRefs:
         - name: blog
           port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: static-files
+  namespace: mfe-static
+  labels:
+    app.kubernetes.io/part-of: mfe-lite
+spec:
+  parentRefs:
+    - name: mfe-lite
+      namespace: mfe-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /_next/static
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /static/_next/static
+      backendRefs:
+        - name: object-store
+          port: 80
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /_zones/blog/_next/static
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /static/_zones/blog/_next/static
+      backendRefs:
+        - name: object-store
+          port: 80
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /_remotes/blog/static
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /static/_remotes/blog/static
+      backendRefs:
+        - name: object-store
+          port: 80

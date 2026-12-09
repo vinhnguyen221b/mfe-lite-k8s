@@ -29,4 +29,4 @@ spec:
           from: Selector
           selector:
             matchLabels:
-              mfe-lite/zone: "true"
+              mfe-lite/routes: "true"

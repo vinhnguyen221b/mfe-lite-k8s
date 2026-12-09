@@ -1,0 +1,14 @@
+{{- if not .Values.hostname }}{{ fail "values: hostname is required, e.g. pr-12.localhost" }}{{ end }}
+# The preview's namespace, the Helm release's. Owning it here means deleting the preview deletes the namespace and
+# everything in it, its zones included. Labelled like a zone's namespace: the restricted Pod Security Standard, and
+# routes allowed on the shared Gateway.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: mfe-lite
+    mfe-lite/routes: "true"
+    mfe-lite/preview: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
