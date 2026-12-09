@@ -10,6 +10,8 @@ kind cluster behind Envoy Gateway, where Argo CD deploys the images GitHub Actio
 changed. Every release's static files stay in object storage, so a deploy never breaks a page that is already open,
 and each labelled pull request runs as a preview of its own. A cloud comes in a later phase ([roadmap](#roadmap)). The recorded checks are in [EVIDENCE.md](EVIDENCE.md).
 
+A guide in Vietnamese, with a diagram for every part, is in [docs/](docs/README.md).
+
 | Piece | Package | Role |
 |---|---|---|
 | `apps/shell` | `@mfe-lite/shell` | Default zone: `/`, `/horizontal` and every path nobody claims |
