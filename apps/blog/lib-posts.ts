@@ -14,7 +14,8 @@ export type Block =
   | { h: string }
   | { code: string }
   | { list: string[] }
-  | { figure: "likes-same-page" | "likes-between-pages"; caption: string };
+  | { figure: "likes-same-page" | "likes-between-pages"; caption: string }
+  | { probe: "static-files" };
 
 // Theory uses a made-up online store; the example articles are about this site itself.
 export type Doc = {
@@ -387,14 +388,12 @@ export const DOCS: Doc[] = [
           "The platform's build and runtime became one container image per zone, built from that zone's own Dockerfile.",
           "The platform's routing layer, in a cluster, became Envoy Gateway with routes generated from `routes.json`.",
           "The platform's build and deploy on every push became GitHub Actions, which builds only the zones a commit changes, and Argo CD, which deploys what the repository names.",
+          "The platform's skew protection became object storage that keeps every release's static files, and its preview deployments became an Argo CD ApplicationSet that runs each labelled pull request at an address of its own.",
         ],
       },
       { h: "Not built yet" },
       {
-        list: [
-          "Keeping the previous release's files available after a deploy, so a page that is already open keeps working.",
-          "A remote on another domain.",
-        ],
+        list: ["A remote on another domain."],
       },
     ],
   },
@@ -507,7 +506,7 @@ export const DOCS: Doc[] = [
         list: [
           "Turborepo compares the push with the commit before it and lists the packages whose files changed, directly or through a workspace package they use. A zone is affected when its package is on the list. Docs, `deploy/` and the scripts affect no zone; the lockfile and `routes.json` affect every zone.",
           "Each affected zone is built from its own `Dockerfile` for amd64 and arm64, each on a runner of that architecture, so nothing is emulated. The two builds are joined under one tag: the commit it was built from.",
-          "Pull requests run the same checks and builds, and push nothing.",
+          "Pull requests run the same checks and builds. For a branch of this repository the images are pushed too, for the pull request's preview (see Static files and previews).",
         ],
       },
       { h: "From images to the cluster" },
@@ -532,6 +531,58 @@ export const DOCS: Doc[] = [
           "Guards: a run on `main` is never cancelled by a later one, which would leave its zones unbuilt; two pipelines that finish together retry against the latest `main`; and a zone's tag never moves back to an older commit.",
         ],
       },
+    ],
+  },
+  {
+    slug: "static-files",
+    part: "example",
+    title: "Static files and previews",
+    summary: "Every release's static files stay in object storage, so a page that is already open keeps working after a deploy. Each pull request can run at an address of its own.",
+    blocks: [
+      {
+        p: "A page keeps asking for files after it has loaded: the JavaScript for a route it moves to, the Module Federation remote behind the Like button. Their names change with every build. Once the pods that held the old files are gone, a page that was already open asks for names nothing serves any more.",
+      },
+      { h: "What went wrong before" },
+      {
+        list: [
+          "During a rolling update, pods of both releases sit behind the same route, so a request for a file of one release can reach a pod of the other and get a 404. Under load on kind, each rollout of the blog failed about 190 static-file requests, all within six seconds.",
+          "After the rollout, the previous release's changed files were gone: 3 of the 22 files the pages named, among them the remote's entry and the chunk behind the Like button.",
+          "Pages themselves never failed: HTML always comes from a ready pod.",
+        ],
+      },
+      { h: "Files that outlive their release" },
+      {
+        list: [
+          "Each zone lists its static prefixes in `routes.json`: the shell `/_next/static`, the blog `/_zones/blog/_next/static` and `/_remotes/blog/static`. Every name under them carries a hash of its content, so a name always means the same bytes.",
+          "Before Argo CD changes a zone's pods, a Job copies those directories out of the new image and uploads them to a bucket, next to what is already there, with `Cache-Control: public, max-age=31536000, immutable`.",
+          "The gateway sends the static prefixes to the store and everything else to the zone. The longest matching prefix wins, so the static routes take precedence over the zone's own. Envoy compresses what the store returns, with Brotli or gzip.",
+          "The federated manifest, `mf-manifest.json`, has no hash and stays with the zone. It names the newest remote entry; the entries it named before stay in the store.",
+          "A daily job deletes the files no recent release names. It keeps the newest three releases of each zone and every release of the last seven days, and never touches a file uploaded in the last day.",
+        ],
+      },
+      {
+        p: "On kind the store is SeaweedFS, inside the cluster, with a key `deploy/kind/up.sh` makes. On a cloud it would be S3 or Azure Blob Storage, and the upload Job would get its rights from the cloud's workload identity rather than a key.",
+      },
+      { probe: "static-files" },
+      { h: "Previews" },
+      {
+        list: [
+          "For a pull request, CI pushes an image of every zone tagged with its head commit: it builds the zones the pull request changes and tags the images main runs for the rest. Then it labels the pull request `preview`.",
+          "An Argo CD ApplicationSet asks GitHub for open pull requests with that label and runs each one in a namespace `pr-<number>`: one pod per zone, and routes that answer only for the host `pr-<number>.localhost`.",
+          "Browsers, curl and Node send every `*.localhost` name to the local machine, so a preview is at `http://pr-<number>.localhost:8081`, through the main site's gateway, with no DNS to set up.",
+          "A preview serves its own static files and uploads nothing, so it never adds to the store the main site reads from.",
+          "A new commit moves the preview to it. Closing or merging the pull request deletes the preview and its namespace.",
+          "A pull request from a fork is built but gets no images and no preview: the label would run its code in the cluster.",
+        ],
+      },
+      { h: "What the local cluster showed" },
+      {
+        list: [
+          "With the files in the store, the same rollout under about 2,200 requests a second answered all 172,798 static-file requests with 200, and every file of the previous release still answered 200 afterwards.",
+          "Compressed, the 22 files the pages name weigh 532 kB with Brotli and 580 kB with gzip, against 1.46 MB without.",
+        ],
+      },
+      { code: "node scripts/skew.mts save http://localhost:8081 before.json   # the files open pages use now\n# ...deploy a zone...\nnode scripts/skew.mts check http://localhost:8081 before.json  # are they all still there?" },
     ],
   },
 ];
