@@ -45,6 +45,8 @@ pnpm install
 pnpm dev     # shell :3000, blog :3001, dev gateway :3024
 ```
 
+A step-by-step guide to every way of running it, in Vietnamese, is in [docs/10-chay-local.md](docs/10-chay-local.md).
+
 Open http://localhost:3024, not the app ports. Every page says which zone rendered it, in the header badge and in the
 `x-mfe-zone` response header:
 

@@ -58,8 +58,9 @@ file tĩnh, tím = Git/CI.
 | 7 | [CI/CD và GitOps](07-ci-cd-gitops.md) | Chỉ build zone bị đổi, Argo CD triển khai từ Git, rollback bằng revert |
 | 8 | [File tĩnh và preview](08-static-files-va-preview.md) | Vì sao deploy làm hỏng trang đang mở, cách object storage sửa, preview cho mỗi PR |
 | 9 | [Hỏi đáp và sự cố](09-hoi-dap-su-co.md) | Các câu hỏi hay gặp, những cái bẫy đã gặp khi làm |
+| 10 | [Chạy trên máy, từng bước](10-chay-local.md) | Cài gì, chạy bằng `pnpm dev`, Compose hay kind, kết quả mong đợi, sửa code lúc đang chạy, sự cố hay gặp |
 
-Đọc nhanh trong 10 phút: trang 1, 2 và 3. Muốn vận hành cụm: trang 6, 7, 8.
+Đọc nhanh trong 10 phút: trang 1, 2 và 3. Muốn chạy thử ngay: trang 10. Muốn vận hành cụm: trang 6, 7, 8.
 
 ## Thuật ngữ
 

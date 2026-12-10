@@ -99,6 +99,8 @@ flowchart LR
 | Gateway | `dev-gateway.ts` (Node thuần) | Cùng file đó, trong container | Envoy Gateway |
 | Dùng khi | Viết code | Thử container trước khi commit | Thử deploy, rollback, preview |
 
+Hướng dẫn từng bước cho cả ba cách, kèm kết quả mong đợi và cách xử lý sự cố: [trang 10](10-chay-local.md).
+
 Kiểm tra zone nào trả lời: mọi trang đều có header `x-mfe-zone` và badge ở góc header.
 
 ```bash

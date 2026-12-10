@@ -1,6 +1,6 @@
 # 9. Hỏi đáp và sự cố
 
-[← File tĩnh và preview](08-static-files-va-preview.md) · [Mục lục](README.md)
+[← File tĩnh và preview](08-static-files-va-preview.md) · [Mục lục](README.md) · [Tiếp: Chạy trên máy →](10-chay-local.md)
 
 Những câu hỏi hay gặp, và những cái bẫy đã thực sự gặp khi làm dự án (chi tiết đo đạc trong
 [../EVIDENCE.md](../EVIDENCE.md)).
@@ -95,4 +95,4 @@ pnpm build
 
 Đổi `routes.json` thì chạy thêm `pnpm routes:k8s` và commit cả các file được sinh ra.
 
-[← File tĩnh và preview](08-static-files-va-preview.md) · [Mục lục](README.md)
+[← File tĩnh và preview](08-static-files-va-preview.md) · [Mục lục](README.md) · [Tiếp: Chạy trên máy →](10-chay-local.md)
